@@ -1,7 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#FFFFFF" android:pathData="M30,34 h48 a10,10 0 0 1 10,10 v24 a10,10 0 0 1 -10,10 h-30 l-14,10 v-10 h-4 a10,10 0 0 1 -10,-10 v-24 a10,10 0 0 1 10,-10 z" />
-    <path android:fillColor="#1A73E8" android:pathData="M36,48 h36 v5 h-36 z" />
-    <path android:fillColor="#1A73E8" android:pathData="M36,59 h24 v5 h-24 z" />
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Clean Google Messages-proportioned speech bubble strictly inside 36..72 safe zone -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M42.5,38 L65.5,38 C69.1,38 72,40.9 72,44.5 L72,60.5 C72,64.1 69.1,67 65.5,67 L46.5,67 L38,72.5 L38,65.5 C36.7,64.2 36,62.4 36,60.5 L36,44.5 C36,40.9 38.9,38 42.5,38 Z" />
+    <!-- Two crisp rounded message lines inside -->
+    <path
+        android:fillColor="#1A73E8"
+        android:pathData="M43.5,47.5 L64.5,47.5 C65.3,47.5 66,48.2 66,49 C66,49.8 65.3,50.5 64.5,50.5 L43.5,50.5 C42.7,50.5 42,49.8 42,49 C42,48.2 42.7,47.5 43.5,47.5 Z" />
+    <path
+        android:fillColor="#1A73E8"
+        android:pathData="M43.5,54.5 L57.5,54.5 C58.3,54.5 59,55.2 59,56 C59,56.8 58.3,57.5 57.5,57.5 L43.5,57.5 C42.7,57.5 42,56.8 42,56 C42,55.2 42.7,54.5 43.5,54.5 Z" />
 </vector>

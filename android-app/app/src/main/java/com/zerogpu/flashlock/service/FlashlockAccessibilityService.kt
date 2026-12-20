@@ -93,6 +93,14 @@ class FlashlockAccessibilityService : AccessibilityService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var lastScanElapsedMs = 0L
+    private val fraudSuspectRegex = Regex(
+        """\b(cbi|rbi|escrow|legal\.escrow|cyber\.verify|clearance|police|arrest|kyc\.refund|refund\.helpdesk|fast\.settle|scam|fraud)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val checkoutSignalRegex = Regex(
+        """(paying|select\s+payment\s+method|enter\s+(?:6-digit\s+)?upi\s+pin|verify\s*&\s*pay|pay\s*\u20B9)""",
+        RegexOption.IGNORE_CASE,
+    )
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -151,6 +159,19 @@ class FlashlockAccessibilityService : AccessibilityService() {
 
         // Update redacted screen summary across ALL apps including Chrome
         FlashlockStateStore.updateVisibleScreenSummary(pkg, summary)
+
+        // Proactive Fraud Suspect Detection on Payment Checkout Screens!
+        val fullVisible = visibleChunks.joinToString(" | ")
+        val isCheckoutScreen = checkoutSignalRegex.containsMatchIn(fullVisible)
+        val suspectMatch = fraudSuspectRegex.find(fullVisible)
+        if (isCheckoutScreen && suspectMatch != null && !isBrowserPackage(pkg)) {
+            val vpaHit = Regex("""\b[a-zA-Z0-9._-]{2,}@[a-zA-Z]{2,}\b""").find(fullVisible)?.value ?: suspectMatch.value
+            FlashlockStateStore.setFraudAlertBanner(
+                "Flashlock Detected Fraud Suspect ($vpaHit) - Possible impersonation scam. Do not enter UPI PIN!",
+            )
+        } else if (!isCheckoutScreen && FlashlockStateStore.state.value.fraudAlertBanner.isNotEmpty()) {
+            FlashlockStateStore.setFraudAlertBanner("")
+        }
 
         // Ingest UTR chunks locally ONLY when NOT frozen AND NOT inside a web browser
         val st = FlashlockStateStore.state.value

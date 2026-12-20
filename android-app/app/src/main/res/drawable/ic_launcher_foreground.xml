@@ -4,10 +4,16 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Optical safe zone 36..72 (36dp inner glyph on 108dp adaptive canvas) -->
     <path
-        android:fillColor="#2563EB"
-        android:pathData="M54,24 L76,32 L76,53 C76,68 66.5,79.5 54,84 C41.5,79.5 32,68 32,53 L32,32 Z" />
+        android:fillColor="#2B59FF"
+        android:pathData="M54,34 L69,39.8 L69,53.2 C69,62.4 62.6,69.8 54,73.5 C45.4,69.8 39,62.4 39,53.2 L39,39.8 Z" />
+    <!-- Subtle left-half cobalt highlight for refined depth -->
     <path
-        android:fillColor="#F8FAFC"
-        android:pathData="M56,36 L44,55 L53,55 L51,71 L64,51 L55,51 Z" />
+        android:fillColor="#3E74FF"
+        android:pathData="M54,34 L54,73.5 C45.4,69.8 39,62.4 39,53.2 L39,39.8 Z" />
+    <!-- Crisp centered lightning-lock bolt -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M55.6,42.5 L47.2,54.8 L53.4,54.8 L52.1,64.8 L60.8,52.2 L54.6,52.2 Z" />
 </vector>

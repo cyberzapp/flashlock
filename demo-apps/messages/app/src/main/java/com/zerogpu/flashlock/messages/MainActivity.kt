@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -36,6 +35,8 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -69,8 +71,11 @@ private val BgWhite = Color(0xFFFFFFFF)
 private val SearchBg = Color(0xFFF1F4F9)
 private val BubbleBg = Color(0xFFE9EEF6)
 private val GoogleBlue = Color(0xFF1A73E8)
+private val SoftBlue = Color(0xFFE8F0FE)
 private val HdfcBlue = Color(0xFF004C8F)
-private val SbiBlue = Color(0xFF1A56DB)
+private val SbiCyan = Color(0xFF0088CE)
+private val AxisBurgundy = Color(0xFF97144D)
+private val IciciRed = Color(0xFFB02A30)
 private val Ink = Color(0xFF1F1F1F)
 private val Muted = Color(0xFF5F6368)
 private val DividerColor = Color(0xFFE0E3EB)
@@ -79,11 +84,13 @@ data class BankSmsItem(
     val body: String,
     val timestampMs: Long,
     val minutesAgoOverride: Int? = null,
+    val isNew: Boolean = false,
 )
 
 data class BankThread(
     val senderId: String,
     val verifiedSubtitle: String,
+    val shortCode: String,
     val avatarColor: Color,
     val messages: List<BankSmsItem>,
 )
@@ -123,18 +130,19 @@ private fun MessagesApp() {
     val context = LocalContext.current
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var activeSenderId by remember { mutableStateOf<String?>(null) }
-    var customRevision by remember { mutableLongStateOf(0L) }
+    val storeRevision by DemoSmsStore.revision.collectAsState()
+    var pollTick by remember { mutableLongStateOf(0L) }
 
-    // Refresh synced timestamps and pick up any live FlowPay custom SMS broadcasts every 5s
+    // Refresh relative timestamps and immediately pick up any FlowPay broadcasts
     LaunchedEffect(Unit) {
         while (true) {
-            delay(5_000L)
+            delay(2_000L)
             nowMs = System.currentTimeMillis()
-            customRevision++
+            pollTick++
         }
     }
 
-    val threads = remember(nowMs, customRevision) {
+    val threads = remember(nowMs, storeRevision, pollTick) {
         buildSyncedThreads(context, nowMs)
     }
 
@@ -147,15 +155,12 @@ private fun MessagesApp() {
     ) {
         val activeThread = threads.firstOrNull { it.senderId == activeSenderId }
         if (activeThread == null) {
-            InboxScreen(
+            GoogleMessagesInboxScreen(
                 threads = threads,
                 nowMs = nowMs,
                 onOpenThread = { activeSenderId = it.senderId },
                 onFireDemoPush = { fireLiveDemoBankAlert(context, nowMs) },
-                onResetCustom = {
-                    DemoSmsStore.clearCustomSms(context)
-                    customRevision++
-                },
+                onResetCustom = { DemoSmsStore.clearCustomSms(context) },
             )
         } else {
             ThreadDetailScreen(
@@ -168,83 +173,98 @@ private fun MessagesApp() {
 }
 
 @Composable
-private fun InboxScreen(
+private fun GoogleMessagesInboxScreen(
     threads: List<BankThread>,
     nowMs: Long,
     onOpenThread: (BankThread) -> Unit,
     onFireDemoPush: () -> Unit,
     onResetCustom: () -> Unit,
 ) {
+    var filter by remember { mutableStateOf("All") }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
     ) {
         Spacer(modifier = Modifier.height(10.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = SearchBg,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(Icons.Rounded.Search, contentDescription = null, tint = Muted, modifier = Modifier.size(20.dp))
-                    Text("Search messages", color = Muted, fontSize = 15.sp)
-                }
-            }
 
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(SearchBg)
-                    .clickable { onFireDemoPush() },
-                contentAlignment = Alignment.Center,
+        // Authentic Google Messages Material 3 Search Bar + Avatar
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = SearchBg,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(
-                    Icons.Rounded.NotificationsActive,
-                    contentDescription = "Fire Live Bank Alert",
-                    tint = GoogleBlue,
-                    modifier = Modifier.size(21.dp),
+                Icon(Icons.Rounded.Search, contentDescription = null, tint = Muted, modifier = Modifier.size(20.dp))
+                Text(
+                    "Messages",
+                    color = Ink,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 16.sp,
+                    modifier = Modifier.weight(1f),
                 )
+                IconButton(onClick = onFireDemoPush, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.NotificationsActive, contentDescription = "Simulate Bank Alert", tint = GoogleBlue, modifier = Modifier.size(20.dp))
+                }
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(GoogleBlue),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("SC", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
             }
         }
 
-        Spacer(modifier = Modifier.height(18.dp))
+        Spacer(modifier = Modifier.height(12.dp))
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text("Transactions", color = Muted, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
-            IconButton(onClick = onResetCustom, modifier = Modifier.size(28.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("All", "Transactions", "Banks").forEach { tab ->
+                    FilterChip(
+                        selected = filter == tab,
+                        onClick = { filter = tab },
+                        label = { Text(tab, fontSize = 12.5.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = SoftBlue,
+                            selectedLabelColor = GoogleBlue,
+                        ),
+                    )
+                }
+            }
+            IconButton(onClick = onResetCustom, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Rounded.Refresh, contentDescription = "Reset custom SMS", tint = Muted, modifier = Modifier.size(18.dp))
             }
         }
-        Spacer(modifier = Modifier.height(8.dp))
 
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Spacer(modifier = Modifier.height(6.dp))
+
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             items(threads, key = { it.senderId }) { thread ->
                 val latest = thread.messages.lastOrNull()
                 val latestMins = latest?.let {
                     it.minutesAgoOverride?.toLong() ?: ((nowMs - it.timestampMs) / 60_000L).coerceAtLeast(0L)
                 } ?: 0L
-                val timeLabel = if (latestMins == 0L) "now" else "${latestMins}m"
+                val timeLabel = if (latestMins == 0L) "Just now" else "${latestMins}m"
+                val hasFresh = latest?.isNew == true
 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .clickable { onOpenThread(thread) }
                         .padding(vertical = 12.dp, horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -257,7 +277,7 @@ private fun InboxScreen(
                             .background(thread.avatarColor),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Rounded.AccountBalance, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+                        Text(thread.shortCode, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
                     }
 
                     Column(modifier = Modifier.weight(1f)) {
@@ -265,20 +285,41 @@ private fun InboxScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            Text(thread.senderId, color = Ink, fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
+                            Text(
+                                thread.senderId,
+                                color = Ink,
+                                fontWeight = if (hasFresh) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                fontSize = 15.5.sp,
+                            )
                             Icon(Icons.Rounded.Verified, contentDescription = "Verified", tint = GoogleBlue, modifier = Modifier.size(16.dp))
                         }
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = latest?.body.orEmpty(),
-                            color = Muted,
+                            color = if (hasFresh) Ink else Muted,
+                            fontWeight = if (hasFresh) FontWeight.Medium else FontWeight.Normal,
                             fontSize = 13.5.sp,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
 
-                    Text(timeLabel, color = Muted, fontWeight = FontWeight.Medium, fontSize = 12.5.sp)
+                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            timeLabel,
+                            color = if (hasFresh) GoogleBlue else Muted,
+                            fontWeight = if (hasFresh) FontWeight.Bold else FontWeight.Medium,
+                            fontSize = 12.sp,
+                        )
+                        if (hasFresh) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(GoogleBlue),
+                            )
+                        }
+                    }
                 }
                 HorizontalDivider(color = DividerColor.copy(alpha = 0.55f))
             }
@@ -353,7 +394,7 @@ private fun ThreadDetailScreen(
                     )
                     Surface(
                         shape = RoundedCornerShape(18.dp),
-                        color = BubbleBg,
+                        color = if (msg.isNew) SoftBlue else BubbleBg,
                     ) {
                         Text(
                             text = msg.body,
@@ -392,45 +433,41 @@ private fun buildSyncedThreads(context: Context, nowMs: Long): List<BankThread> 
     val t3 = nowMs - 3 * 60_000L
 
     val hdfcMsgs = mutableListOf(
-        BankSmsItem(
-            "Debited Rs.185.00 from HDFC Bank A/c *4821 to swiggyupi@axisbank on ${fmtDate(t46)} at ${fmtTime(t46)}. UPI Ref: 635414068804.",
-            t46, 46,
-        ),
-        BankSmsItem(
-            "Debited Rs.40.00 from HDFC Bank A/c *4821 to kmrc.ticket@okicici on ${fmtDate(t21)} at ${fmtTime(t21)}. UPI Ref: 635414072210.",
-            t21, 21,
-        ),
-        BankSmsItem(
-            "Sent Rs.19,500.00 from HDFC Bank A/c *4821 to fast.settle22@ybl on ${fmtDate(t9)} at ${fmtTime(t9)}. UPI Ref: 635414081144. Not you? Call 18002586161.",
-            t9, 9,
-        ),
-        BankSmsItem(
-            "Sent Rs.84,500.00 from HDFC Bank A/c *4821 to legal.escrow9@okaxis on ${fmtDate(t3)} at ${fmtTime(t3)}. UPI Ref: 635414079912. Not you? Call 18002586161.",
-            t3, 3,
-        ),
+        BankSmsItem("Debited Rs.185.00 from HDFC Bank A/c *4821 to swiggyupi@axisbank on ${fmtDate(t46)} at ${fmtTime(t46)}. UPI Ref: 635414068804.", t46, 46),
+        BankSmsItem("Debited Rs.40.00 from HDFC Bank A/c *4821 to kmrc.ticket@okicici on ${fmtDate(t21)} at ${fmtTime(t21)}. UPI Ref: 635414072210.", t21, 21),
+        BankSmsItem("Sent Rs.19,500.00 from HDFC Bank A/c *4821 to fast.settle22@ybl on ${fmtDate(t9)} at ${fmtTime(t9)}. UPI Ref: 635414081144. Not you? Call 18002586161.", t9, 9),
+        BankSmsItem("Sent Rs.84,500.00 from HDFC Bank A/c *4821 to legal.escrow9@okaxis on ${fmtDate(t3)} at ${fmtTime(t3)}. UPI Ref: 635414079912. Not you? Call 18002586161.", t3, 3),
     )
 
     val sbiMsgs = mutableListOf(
-        BankSmsItem(
-            "Dear UPI user A/C X7710 debited by Rs.24,000.00 on ${fmtDate(t14)} at ${fmtTime(t14)} trf to rbi.verify.desk@okaxis Refno 635414085509. If not u? call 1800111109 -SBI",
-            t14, 14,
-        ),
+        BankSmsItem("Dear UPI user A/C X2692 debited by Rs.24,000.00 on ${fmtDate(t14)} at ${fmtTime(t14)} trf to rbi.verify.desk@okaxis Refno 635414085509. If not u? call 1800111109 -SBI", t14, 14),
     )
 
-    // Append live custom judge payments broadcast from FlowPay!
-    DemoSmsStore.loadCustomSms(context).forEach { (sender, body, ts) ->
-        val item = BankSmsItem(body = body, timestampMs = ts, minutesAgoOverride = null)
-        if (sender.equals("VK-SBIBNK", ignoreCase = true)) {
-            sbiMsgs.add(item)
-        } else {
-            hdfcMsgs.add(item)
+    val axisMsgs = mutableListOf<BankSmsItem>()
+    val iciciMsgs = mutableListOf<BankSmsItem>()
+
+    DemoSmsStore.loadCustomSms(context).forEach { sms ->
+        val item = BankSmsItem(body = sms.body, timestampMs = sms.createdAtMs, minutesAgoOverride = null, isNew = true)
+        when {
+            sms.sender.equals("VK-SBIBNK", ignoreCase = true) -> sbiMsgs.add(item)
+            sms.sender.equals("AX-AXISBK", ignoreCase = true) -> axisMsgs.add(item)
+            sms.sender.equals("VM-ICICIB", ignoreCase = true) -> iciciMsgs.add(item)
+            else -> hdfcMsgs.add(item)
         }
     }
 
-    return listOf(
-        BankThread("AD-HDFCBK", "HDFC Bank Verified Sender", HdfcBlue, hdfcMsgs),
-        BankThread("VK-SBIBNK", "State Bank of India Verified", SbiBlue, sbiMsgs),
+    val list = mutableListOf(
+        BankThread("AD-HDFCBK", "HDFC Bank Verified Sender", "HDFC", HdfcBlue, hdfcMsgs),
+        BankThread("VK-SBIBNK", "State Bank of India Verified", "SBI", SbiCyan, sbiMsgs),
     )
+    if (axisMsgs.isNotEmpty()) {
+        list.add(BankThread("AX-AXISBK", "Axis Bank Verified Sender", "AXIS", AxisBurgundy, axisMsgs))
+    }
+    if (iciciMsgs.isNotEmpty()) {
+        list.add(BankThread("VM-ICICIB", "ICICI Bank Verified Sender", "ICICI", IciciRed, iciciMsgs))
+    }
+    // Sort most recent thread to top so newly arrived bank SMS always jumps to #1!
+    return list.sortedByDescending { it.messages.lastOrNull()?.timestampMs ?: 0L }
 }
 
 private fun fireLiveDemoBankAlert(context: Context, nowMs: Long) {

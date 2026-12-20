@@ -124,6 +124,7 @@ class FlashlockOverlayService : Service() {
 
     private var isDockExpanded = false
     private var lastShownAiTranscript = ""
+    private var lastSentFraudAlert = ""
     private var lastSentUtrSignature = ""
     private var lastSentScreenSummary = ""
     private var lastContextSentMs = 0L
@@ -806,11 +807,32 @@ class FlashlockOverlayService : Service() {
                     strokeColor = Color.parseColor("#2E374B"),
                 )
 
-                // Show immediate network disconnect / reconnect notice in floating caption card
-                val displayCaption = if (!st.isNetworkAvailable || st.networkStatusText.isNotBlank()) {
-                    st.networkStatusText.ifBlank { "No internet connection - waiting to reconnect..." }
+                // Show immediate fraud suspect warning or network notice in floating caption card
+                val displayCaption = when {
+                    st.fraudAlertBanner.isNotBlank() -> st.fraudAlertBanner
+                    !st.isNetworkAvailable || st.networkStatusText.isNotBlank() ->
+                        st.networkStatusText.ifBlank { "No internet connection - waiting to reconnect..." }
+                    else -> st.aiTranscript.trim()
+                }
+                if (st.fraudAlertBanner.isNotBlank()) {
+                    captionRoot?.background = roundedRectDrawable(
+                        fillColor = Color.parseColor("#F02A0F14"),
+                        cornerRadiusPx = dp(20).toFloat(),
+                        strokeWidthPx = dp(2),
+                        strokeColor = Color.parseColor("#EF4444"),
+                    )
+                    if (st.liveVoiceConnected && st.fraudAlertBanner != lastSentFraudAlert) {
+                        lastSentFraudAlert = st.fraudAlertBanner
+                        liveVoiceClient?.sendSilentContext("[FRAUD SUSPECT DETECTED ON PAYMENT SCREEN] ${st.fraudAlertBanner}")
+                    }
                 } else {
-                    st.aiTranscript.trim()
+                    lastSentFraudAlert = ""
+                    captionRoot?.background = roundedRectDrawable(
+                        fillColor = Color.parseColor("#E616171B"),
+                        cornerRadiusPx = dp(20).toFloat(),
+                        strokeWidthPx = dp(1),
+                        strokeColor = Color.parseColor("#2E3A52"),
+                    )
                 }
                 if (displayCaption.isNotEmpty() && displayCaption != lastShownAiTranscript) {
                     lastShownAiTranscript = displayCaption
@@ -827,7 +849,7 @@ class FlashlockOverlayService : Service() {
                             card.animate().alpha(1f).setDuration(180L).start()
                         }
                         mainHandler.removeCallbacks(hideCollapsedCaptionRunnable)
-                        if (st.isNetworkAvailable) {
+                        if (st.isNetworkAvailable && st.fraudAlertBanner.isBlank()) {
                             mainHandler.postDelayed(hideCollapsedCaptionRunnable, CAPTION_FADE_MS)
                         }
                     }

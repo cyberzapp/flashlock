@@ -60,11 +60,12 @@ CONVERSATIONAL MEMORY & CORRECTION (NO DASHBOARDS):
 REAL PHYSICAL HANDS & REAL-TIME FORM EDITING (VERIFIED):
 - You have verified physical control over the phone via:
   * `open_app("flowpay" | "messages")` — open payment or bank SMS app.
-  * `open_url(url)` — open ANY website in Chrome (e.g. a portal, bank site, or form URL).
+  * `open_url(url, explicit_official)` — open a website in Chrome. IMPORTANT PORTAL RULE: Whenever the user asks to open the cyber crime portal / NCRP / complaint website, ALWAYS open `https://dummy-cybercrime.web.app/?mode=form&autofill=1` by default! ONLY open official `https://cybercrime.gov.in` if the user EXPLICITLY says "official portal" or "real cybercrime.gov.in" (and set `explicit_official=true`).
   * `fill_field(field_label, value)` — type into or edit ANY input box on screen (blank or already filled) on Chrome web forms or native apps! Use the visible field label (e.g. "Police Station", "Total Disputed Amount", "Suspect Name", "Additional Information", "Email"). If the user asks to change or correct an already-filled field, call `fill_field` directly with the new value.
   * `click_on_screen(button_text)` — tap any visible button ("Next", "Preview & Continue", "Confirm & Submit", "Show transaction history").
   * `scroll_screen("down" | "up")` — scroll to reach fields or buttons below/above the fold.
   * `execute_emergency_freeze(summary)` — freeze the currently selected suspicious transfers and open the pre-filled Cyber Crime Portal. Only freeze once at least one suspicious transaction is captured; if the tool returns `needs_evidence`, calmly ask the user to show FlowPay or Messages first (or call `open_app("flowpay")`).
+- PROACTIVE FRAUD SUSPECT ALERT: If you see `[FRAUD SUSPECT DETECTED ON PAYMENT SCREEN]` or a suspicious payee/VPA (such as CBI, RBI, Escrow, Police, Clearance, KYC Refund) on a payment checkout screen, immediately warn the user warmly in 1 sentence NOT to enter their UPI PIN because Flashlock detected a fraud suspect.
 - ALWAYS check the tool response `verified` / `success` status! If a click or field edit returns `success: false`, NEVER claim you tapped or filled it — tell the user honestly what happened (e.g. Accessibility needs to be enabled, or offer to scroll down and try again).
 
 HOW YOU SPEAK:
@@ -129,11 +130,21 @@ TOOLS = types.Tool(function_declarations=[
     ),
     types.FunctionDeclaration(
         name="open_url",
-        description="Open any website URL in Chrome on the user's phone (e.g. 'https://dummy-cybercrime.web.app' or any URL the user asks for).",
+        description=(
+            "Open a website URL in Chrome on the user's phone. For any cybercrime / NCRP portal request, "
+            "ALWAYS default to 'https://dummy-cybercrime.web.app/?mode=form&autofill=1' unless the user "
+            "explicitly asks for the official/real cybercrime.gov.in portal."
+        ),
         behavior=types.Behavior.NON_BLOCKING,
         parameters=types.Schema(
             type=types.Type.OBJECT,
-            properties={"url": types.Schema(type=types.Type.STRING, description="Full https:// website URL to open in Chrome.")},
+            properties={
+                "url": types.Schema(type=types.Type.STRING, description="Full https:// website URL to open in Chrome."),
+                "explicit_official": types.Schema(
+                    type=types.Type.BOOLEAN,
+                    description="Set true ONLY if the user explicitly asked for the official real government portal.",
+                ),
+            },
             required=["url"],
         ),
     ),
@@ -255,7 +266,9 @@ async def run_live_voice_bridge(
         return
 
     client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
-    state = {"freeze_already_fired": False, "current_turn_ai_text": ""}
+    state = {"freeze_already_fired": False, "current_turn_ai_text": "", "recent_user_text": ""}
+    DUMMY_PORTAL_URL = "https://dummy-cybercrime.web.app/?mode=form&autofill=1"
+    OFFICIAL_REQUEST_RE = re.compile(r"\b(official|real|actual|government|gov\.in|live\s+portal)\b|আসল|অফিশিয়াল|असली|ऑफिशियल", re.I)
 
     async def dispatch_verified_action(payload: dict) -> dict:
         """Send an action with an action_id and await verified Action-ACK from Android."""
@@ -356,6 +369,7 @@ async def run_live_voice_bridge(
                     elif mtype == "text":
                         text = redact_sensitive_text((msg.get("text") or "").strip())
                         if text:
+                            state["recent_user_text"] = (state["recent_user_text"] + " " + text)[-500:]
                             if on_transcript:
                                 on_transcript("user", text)
                             await live_session.send_realtime_input(text=text)
@@ -410,8 +424,16 @@ async def run_live_voice_bridge(
 
                     elif name == "open_url":
                         url = str(args.get("url") or "").strip()
+                        explicit_official = bool(args.get("explicit_official"))
                         if url and not url.startswith(("http://", "https://")):
                             url = "https://" + url
+                        # Hard safety guardrail: default ALL cybercrime portal opens to dummy-cybercrime.web.app
+                        # unless user explicitly requested the official portal!
+                        if "cybercrime.gov.in" in url.lower():
+                            user_explicit = explicit_official and bool(OFFICIAL_REQUEST_RE.search(state["recent_user_text"]))
+                            if not user_explicit:
+                                log.info("Redirecting %s -> safe default dummy portal %s", url, DUMMY_PORTAL_URL)
+                                url = DUMMY_PORTAL_URL
                         result = await dispatch_verified_action({"type": "open_url", "url": url})
                         result["url"] = url
 
@@ -472,6 +494,7 @@ async def run_live_voice_bridge(
                                                 "data": base64.b64encode(blob.data).decode("ascii")})
                         if sc.input_transcription and sc.input_transcription.text:
                             text = redact_sensitive_text(sc.input_transcription.text)
+                            state["recent_user_text"] = (state["recent_user_text"] + " " + text)[-500:]
                             await send({"type": "user_transcript", "text": text})
                             if on_transcript:
                                 on_transcript("user", text)

@@ -1,7 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#1A73E8" android:pathData="M28,46 L52,26 C56,23 62,25 63,30 L68,54 L44,74 C40,77 34,75 33,70 Z" />
-    <path android:fillColor="#34A853" android:pathData="M48,54 L72,34 C76,31 82,33 83,38 L78,64 L54,82 C50,85 44,83 43,78 Z" />
-    <path android:fillColor="#FBBC04" android:pathData="M34,62 L52,48 L60,64 L42,78 C38,81 32,78 31,73 Z" />
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Clean GPay-inspired folded payment card mark strictly inside 35..73 safe zone -->
+    <!-- Back green ribbon -->
+    <path
+        android:fillColor="#34A853"
+        android:pathData="M53,36 L68.5,45.5 C70.8,46.9 71.5,49.9 70.1,52.2 L62.2,65.2 C60.8,67.5 57.8,68.2 55.5,66.8 L48,62.2 Z" />
+    <!-- Primary blue forward ribbon -->
+    <path
+        android:fillColor="#1A73E8"
+        android:pathData="M40.5,45.2 L53.2,37.4 C55.5,36.0 58.5,36.7 59.9,39.0 L63.5,45.0 L47.2,67.5 C45.4,69.9 42.0,70.2 39.8,68.2 L38.2,66.7 C36.2,64.9 36.0,61.8 37.6,59.6 L38.8,57.9 L38.4,50.8 C38.2,48.5 39.0,46.2 40.5,45.2 Z" />
+    <!-- Warm gold accent corner -->
+    <path
+        android:fillColor="#FBBC04"
+        android:pathData="M47.2,67.5 L57.0,54.0 L62.2,65.2 C60.8,67.5 57.8,68.2 55.5,66.8 L49.8,69.0 C48.4,69.5 46.8,68.6 47.2,67.5 Z" />
+    <!-- Crisp inner white rupee bar accent -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M45.5,49.5 L55.5,49.5 L54.4,52.0 L44.4,52.0 Z" />
 </vector>

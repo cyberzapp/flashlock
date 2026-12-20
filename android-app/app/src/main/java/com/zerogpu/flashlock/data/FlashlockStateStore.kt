@@ -34,6 +34,7 @@ data class FlashlockUiState(
     val liveStatus: String = "Idle",
     val isNetworkAvailable: Boolean = true,
     val networkStatusText: String = "",
+    val fraudAlertBanner: String = "",
     val isMicMuted: Boolean = false,
     val userAudioLevel: Float = 0f,
     val aiAudioLevel: Float = 0f,
@@ -181,6 +182,10 @@ object FlashlockStateStore {
                 networkStatusText = statusText,
             )
         }
+    }
+
+    fun setFraudAlertBanner(alert: String) {
+        _state.update { it.copy(fraudAlertBanner = alert.take(220)) }
     }
 
     fun setMicMuted(muted: Boolean) {
