@@ -46,7 +46,6 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.GppBad
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PhoneAndroid
@@ -922,7 +921,6 @@ private fun RealisticDarkPaymentScreen(
     onProceedToPin: () -> Unit,
 ) {
     val parsedAmount = amountText.toDoubleOrNull() ?: 0.0
-    val isFraud = remember(payeeName, vpa) { isSuspectedFraudRecipient(payeeName, vpa) }
     var showBankDropdown by remember { mutableStateOf(false) }
     var showBalance by remember { mutableStateOf(false) }
     var showStatusMenu by remember { mutableStateOf(false) }
@@ -997,44 +995,6 @@ private fun RealisticDarkPaymentScreen(
                 fontSize = 13.5.sp,
                 textAlign = TextAlign.Center,
             )
-
-            // LIVE FLASHLOCK FRAUD SUSPECT ALERT BANNER!
-            if (isFraud) {
-                Spacer(modifier = Modifier.height(14.dp))
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = Color(0xFF331418),
-                    border = BorderStroke(1.2.dp, Color(0xFFEF4444)),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.GppBad,
-                            contentDescription = "Fraud Warning",
-                            tint = Color(0xFFF87171),
-                            modifier = Modifier.size(24.dp),
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Flashlock Detected Fraud Suspect",
-                                color = Color(0xFFFCA5A5),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.5.sp,
-                            )
-                            Text(
-                                text = "High-risk beneficiary flagged for impersonation scam. Do not share UPI PIN.",
-                                color = Color(0xFFE5E7EB),
-                                fontSize = 11.5.sp,
-                                lineHeight = 15.sp,
-                            )
-                        }
-                    }
-                }
-            }
 
             Spacer(modifier = Modifier.height(26.dp))
 

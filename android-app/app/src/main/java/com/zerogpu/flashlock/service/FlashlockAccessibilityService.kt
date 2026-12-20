@@ -5,15 +5,31 @@ import android.accessibilityservice.GestureDescription
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.graphics.Color
 import android.graphics.Path
+import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.content.ContextCompat
+import com.zerogpu.flashlock.MainActivity
+import com.zerogpu.flashlock.R
 import com.zerogpu.flashlock.data.FlashlockStateStore
 
 data class VerifiedActionOutcome(
@@ -93,29 +109,37 @@ class FlashlockAccessibilityService : AccessibilityService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var lastScanElapsedMs = 0L
+    private var windowManager: WindowManager? = null
+    private var fraudBannerRoot: LinearLayout? = null
+    private var fraudBannerSubtitle: TextView? = null
+    private var dismissedSuspectKey: String = ""
+    private var currentSuspectKey: String = ""
     private val fraudSuspectRegex = Regex(
-        """\b(cbi|rbi|escrow|legal\.escrow|cyber\.verify|clearance|police|arrest|kyc\.refund|refund\.helpdesk|fast\.settle|scam|fraud)\b""",
+        """(cbi|rbi|escrow|legal\.escrow|cyber\.verify|clearance|police|arrest|kyc\.refund|refund\.helpdesk|fast\.settle|scam|fraud|safe\.verification)""",
         RegexOption.IGNORE_CASE,
     )
     private val checkoutSignalRegex = Regex(
-        """(paying|select\s+payment\s+method|enter\s+(?:6-digit\s+)?upi\s+pin|verify\s*&\s*pay|pay\s*\u20B9)""",
+        """(paying|select\s+payment\s+method|enter\s+(?:6-digit\s+)?upi\s+pin|verify\s*&\s*pay|pay\s*\u20B9|enter\s+amount\s+to\s+pay)""",
         RegexOption.IGNORE_CASE,
     )
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         FlashlockStateStore.setAccessibilityConnected(true)
         Log.i(TAG, "FlashlockAccessibilityService connected")
     }
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
+        removeFraudBanner()
         instance = null
         FlashlockStateStore.setAccessibilityConnected(false)
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        removeFraudBanner()
         instance = null
         FlashlockStateStore.setAccessibilityConnected(false)
         super.onDestroy()
@@ -160,17 +184,29 @@ class FlashlockAccessibilityService : AccessibilityService() {
         // Update redacted screen summary across ALL apps including Chrome
         FlashlockStateStore.updateVisibleScreenSummary(pkg, summary)
 
-        // Proactive Fraud Suspect Detection on Payment Checkout Screens!
+        // Authentic Flashlock-only Fraud Suspect Detection across ANY UPI payment screen!
         val fullVisible = visibleChunks.joinToString(" | ")
         val isCheckoutScreen = checkoutSignalRegex.containsMatchIn(fullVisible)
         val suspectMatch = fraudSuspectRegex.find(fullVisible)
         if (isCheckoutScreen && suspectMatch != null && !isBrowserPackage(pkg)) {
             val vpaHit = Regex("""\b[a-zA-Z0-9._-]{2,}@[a-zA-Z]{2,}\b""").find(fullVisible)?.value ?: suspectMatch.value
+            val key = "$pkg:$vpaHit"
+            currentSuspectKey = key
             FlashlockStateStore.setFraudAlertBanner(
                 "Flashlock Detected Fraud Suspect ($vpaHit) - Possible impersonation scam. Do not enter UPI PIN!",
             )
-        } else if (!isCheckoutScreen && FlashlockStateStore.state.value.fraudAlertBanner.isNotEmpty()) {
-            FlashlockStateStore.setFraudAlertBanner("")
+            if (dismissedSuspectKey != key) {
+                mainHandler.post { showNativeFraudOverlayBanner(vpaHit) }
+            }
+        } else {
+            currentSuspectKey = ""
+            dismissedSuspectKey = ""
+            if (FlashlockStateStore.state.value.fraudAlertBanner.isNotEmpty()) {
+                FlashlockStateStore.setFraudAlertBanner("")
+            }
+            if (fraudBannerRoot != null) {
+                mainHandler.post { removeFraudBanner() }
+            }
         }
 
         // Ingest UTR chunks locally ONLY when NOT frozen AND NOT inside a web browser
@@ -668,6 +704,119 @@ class FlashlockAccessibilityService : AccessibilityService() {
         val p = pkg.lowercase()
         return p.contains("chrome") || p.contains("browser") || p.contains("firefox") ||
             p.contains("edge") || p.contains("brave") || p.contains("opera")
+    }
+
+    private fun showNativeFraudOverlayBanner(vpaOrSuspect: String) {
+        val wm = windowManager ?: return
+        val subtitleText = "High-risk beneficiary ($vpaOrSuspect) flagged for impersonation scam. Do not enter UPI PIN."
+        if (fraudBannerRoot != null) {
+            fraudBannerSubtitle?.text = subtitleText
+            return
+        }
+
+        val dm = resources.displayMetrics
+        fun dp(v: Int) = (v * dm.density).toInt()
+
+        val shieldIcon = ImageView(this).apply {
+            setImageDrawable(ContextCompat.getDrawable(this@FlashlockAccessibilityService, R.drawable.ic_dock_freeze))
+            setColorFilter(Color.parseColor("#FCA5A5"))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+        }
+        val shieldCircle = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#5C1922"))
+            }
+            addView(shieldIcon, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+        }
+
+        val titleView = TextView(this).apply {
+            text = "Flashlock Detected Fraud Suspect"
+            setTextColor(Color.parseColor("#FECACA"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        val subView = TextView(this).apply {
+            text = subtitleText
+            setTextColor(Color.parseColor("#F1F5F9"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setLineSpacing(dp(2).toFloat(), 1.05f)
+        }
+        fraudBannerSubtitle = subView
+
+        val textCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(titleView)
+            addView(subView)
+        }
+
+        val closeIcon = ImageView(this).apply {
+            setImageDrawable(ContextCompat.getDrawable(this@FlashlockAccessibilityService, R.drawable.ic_dock_close))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+        }
+        val closeBtn = FrameLayout(this).apply {
+            contentDescription = "Dismiss fraud warning"
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#47171E"))
+            }
+            addView(closeIcon, FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER))
+            setOnClickListener {
+                dismissedSuspectKey = currentSuspectKey
+                removeFraudBanner()
+            }
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(18).toFloat()
+                setColor(Color.parseColor("#F22B0E14"))
+                setStroke(dp(2), Color.parseColor("#EF4444"))
+            }
+            setPadding(dp(14), dp(12), dp(12), dp(12))
+            addView(shieldCircle, LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(12) })
+            addView(textCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+            addView(closeBtn, LinearLayout.LayoutParams(dp(30), dp(30)))
+            setOnClickListener {
+                if (!FlashlockStateStore.state.value.isGuardianActive) {
+                    val launch = Intent(this@FlashlockAccessibilityService, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    }
+                    try { startActivity(launch) } catch (_: Exception) {}
+                }
+            }
+        }
+
+        val params = WindowManager.LayoutParams(
+            (dm.widthPixels - dp(28)).coerceAtMost(dp(420)),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = dp(44)
+        }
+
+        try {
+            wm.addView(root, params)
+            fraudBannerRoot = root
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not show accessibility fraud banner: ${e.message}")
+        }
+    }
+
+    private fun removeFraudBanner() {
+        val root = fraudBannerRoot ?: return
+        try {
+            windowManager?.removeView(root)
+        } catch (_: Exception) {
+        }
+        fraudBannerRoot = null
+        fraudBannerSubtitle = null
     }
 
     private fun normalizeLabel(raw: String): String {
