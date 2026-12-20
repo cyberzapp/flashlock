@@ -1152,7 +1152,7 @@ private fun EndpointsAndToolsSheetContent(
         OutlinedTextField(
             value = backendInput,
             onValueChange = { backendInput = it },
-            label = { Text("Backend URL (adb reverse tcp:8000 tcp:8000)") },
+            label = { Text("Backend URL (Render Cloud / Local)") },
             singleLine = true,
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = CobaltPrimary,

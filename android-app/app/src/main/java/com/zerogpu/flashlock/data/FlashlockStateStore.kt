@@ -61,7 +61,7 @@ data class FlashlockUiState(
     val lastDocketId: String = "",
     val isFrozenLocked: Boolean = false,
     val sessionId: String = "",
-    val backendBaseUrl: String = "http://127.0.0.1:8000",
+    val backendBaseUrl: String = "https://flashlock-backend.onrender.com",
     val targetPortalUrl: String = "https://dummy-cybercrime.web.app/?mode=form&autofill=1",
 )
 
@@ -318,7 +318,7 @@ object FlashlockStateStore {
     fun updateEndpoints(backendUrl: String, portalUrl: String) {
         _state.update {
             it.copy(
-                backendBaseUrl = backendUrl.trim().trimEnd('/').ifBlank { "http://127.0.0.1:8000" },
+                backendBaseUrl = backendUrl.trim().trimEnd('/').ifBlank { "https://flashlock-backend.onrender.com" },
                 targetPortalUrl = portalUrl.trim().ifBlank { "https://dummy-cybercrime.web.app/?mode=form&autofill=1" },
             )
         }

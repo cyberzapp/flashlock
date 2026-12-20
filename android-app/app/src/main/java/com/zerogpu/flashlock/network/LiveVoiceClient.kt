@@ -73,7 +73,7 @@ class LiveVoiceClient(
     private var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val wsClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
+        .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .pingInterval(15, TimeUnit.SECONDS)
         .build()
