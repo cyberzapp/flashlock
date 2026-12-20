@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Flashlock</string>
+    <string name="accessibility_service_label">Flashlock Auto-Fill and Hands-Free Control</string>
+    <string name="accessibility_service_description">Lets Flashlock read the visible screen, tap buttons such as Next or Confirm and Submit, and scroll on your behalf when you ask it by voice. Flashlock never types into the browser address bar and never reads passwords.</string>
+    <string name="notification_listener_label">Flashlock Bank Alert Reader</string>
+    <string name="notification_channel_name">Flashlock Guardian</string>
+    <string name="notification_channel_description">Shows while Flashlock is listening and watching your screen to freeze fraud.</string>
+</resources>

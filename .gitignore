@@ -1,0 +1,41 @@
+# ---- Secrets (NEVER commit / print) ----
+.env
+.env.*
+!.env.example
+*firebase-adminsdk*.json
+service-account*.json
+*.keystore
+*.jks
+secrets/
+
+# ---- Python ----
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+backend/smoke_output/
+
+# ---- Android / Gradle ----
+build/
+.gradle/
+.kotlin/
+local.properties
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+
+# ---- APKs & archives (shared out-of-band, never committed) ----
+*.apk
+*.aab
+*.zip
+
+# ---- Firebase ----
+.firebase/
+firebase-debug.log
+node_modules/
+
+# ---- OS ----
+.DS_Store
