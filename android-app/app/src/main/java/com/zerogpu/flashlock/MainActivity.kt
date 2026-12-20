@@ -54,6 +54,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -586,6 +587,10 @@ private fun FlashlockSanctuaryScreen(
                 } else {
                     LiveFiveElementDockCompose(
                         uiState = uiState,
+                        onOpenChatTap = {
+                            FlashlockOverlayService.openFloatingChat(context)
+                            (context as? Activity)?.moveTaskToBack(true)
+                        },
                         onAddScanTap = {
                             scope.launch {
                                 val ok = scanLatestScreenshot(context)
@@ -708,6 +713,7 @@ private fun FlashlockSanctuaryScreen(
 @Composable
 private fun LiveFiveElementDockCompose(
     uiState: FlashlockUiState,
+    onOpenChatTap: () -> Unit,
     onAddScanTap: () -> Unit,
     onFreezeTap: () -> Unit,
     onOrbTap: () -> Unit,
@@ -744,10 +750,17 @@ private fun LiveFiveElementDockCompose(
             border = BorderStroke(1.dp, BorderSubtle),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                DockCircleIconButton(
+                    icon = Icons.Rounded.ChatBubbleOutline,
+                    description = "Open Floating Text Chat",
+                    highlighted = false,
+                    onClick = onOpenChatTap,
+                )
+
                 DockCircleIconButton(
                     icon = Icons.Rounded.Add,
                     description = "Scan Latest Screenshot",
@@ -766,8 +779,8 @@ private fun LiveFiveElementDockCompose(
                     userAudioLevel = uiState.userAudioLevel,
                     aiAudioLevel = uiState.aiAudioLevel,
                     isPillMode = true,
-                    width = 116.dp,
-                    height = 56.dp,
+                    width = 92.dp,
+                    height = 50.dp,
                     modifier = Modifier.clickable { onOrbTap() },
                 )
 
@@ -805,7 +818,7 @@ private fun DockCircleIconButton(
     }
     Box(
         modifier = Modifier
-            .size(44.dp)
+            .size(40.dp)
             .clip(CircleShape)
             .background(bg)
             .border(
@@ -820,7 +833,7 @@ private fun DockCircleIconButton(
             imageVector = icon,
             contentDescription = description,
             tint = Color.White,
-            modifier = Modifier.size(21.dp),
+            modifier = Modifier.size(19.dp),
         )
     }
 }

@@ -61,6 +61,9 @@ class LiveVoiceClient(
         private const val MIC_CHUNK_BYTES = 2560 // 80 ms @ 16kHz PCM16 mono
         private const val ECHO_TAIL_MS = 180L
         private const val BARGE_IN_RMS_THRESHOLD = 0.085f
+        private const val SPEECH_START_RMS_THRESHOLD = 0.032f
+        private const val END_OF_SPEECH_SILENCE_MS = 2000L // Commit turn after 2.0s post-speech silence
+        private const val IDLE_AUTO_STOP_MS = 7500L        // Auto-stop hearing after 7.5s idle silence
         private const val MAX_RECONNECT_ATTEMPTS = 6
     }
 
@@ -86,6 +89,9 @@ class LiveVoiceClient(
 
     @Volatile
     private var lastPlaybackFinishedMs = 0L
+
+    @Volatile
+    private var lastListeningResumeMs = 0L
 
     @Volatile
     private var resetNextAiTranscript = true
@@ -338,6 +344,25 @@ class LiveVoiceClient(
         ws.send(msg)
     }
 
+    fun sendUserText(text: String) {
+        val ws = webSocket ?: return
+        val clean = PrivacyRedactor.redact(text.trim())
+        if (!isRunning || clean.isEmpty()) return
+        FlashlockStateStore.addUserTextMessage(clean)
+        FlashlockStateStore.setLiveStatus("Thinking...")
+        val msg = JSONObject()
+            .put("type", "text")
+            .put("text", clean)
+            .toString()
+        ws.send(msg)
+    }
+
+    fun resumeListening() {
+        lastListeningResumeMs = System.currentTimeMillis()
+        FlashlockStateStore.setMicMuted(false)
+        FlashlockStateStore.setLiveStatus("Listening")
+    }
+
     fun sendActionResult(
         actionId: String,
         action: String,
@@ -582,6 +607,9 @@ class LiveVoiceClient(
         micJob = scope.launch {
             val buffer = ByteArray(MIC_CHUNK_BYTES)
             val silenceChunk = ByteArray(MIC_CHUNK_BYTES)
+            var userSpokeInTurn = false
+            var lastSpeechMs = System.currentTimeMillis()
+            lastListeningResumeMs = System.currentTimeMillis()
 
             while (isActive && isRunning) {
                 val readBytes = try {
@@ -593,6 +621,7 @@ class LiveVoiceClient(
 
                 val muted = FlashlockStateStore.state.value.isMicMuted
                 if (muted) {
+                    userSpokeInTurn = false
                     FlashlockStateStore.setAudioLevels(userLevel = 0f)
                     continue
                 }
@@ -606,6 +635,36 @@ class LiveVoiceClient(
                     if (readBytes == silenceChunk.size) silenceChunk else ByteArray(readBytes)
                 } else {
                     if (readBytes == buffer.size) buffer else buffer.copyOf(readBytes)
+                }
+
+                if (speakerActive) {
+                    // While AI is speaking, refresh idle window unless user barges in loudly
+                    if (rms >= BARGE_IN_RMS_THRESHOLD) {
+                        userSpokeInTurn = true
+                        lastSpeechMs = now
+                    } else {
+                        lastListeningResumeMs = now
+                    }
+                } else if (rms >= SPEECH_START_RMS_THRESHOLD) {
+                    userSpokeInTurn = true
+                    lastSpeechMs = now
+                } else {
+                    // Case 1: User finished speaking -> commit turn cleanly after 2.0s silence so Gemini responds fast!
+                    if (userSpokeInTurn && (now - lastSpeechMs >= END_OF_SPEECH_SILENCE_MS)) {
+                        userSpokeInTurn = false
+                        webSocket?.send("{\"type\":\"audio_end\"}")
+                        FlashlockStateStore.setLiveStatus("Thinking...")
+                        lastListeningResumeMs = now
+                        continue
+                    }
+                    // Case 2: Nobody spoke for 7.5s -> automatically stop hearing so the mic doesn't wait forever!
+                    val lastActivity = maxOf(lastSpeechMs, lastPlaybackFinishedMs, lastListeningResumeMs)
+                    if (!userSpokeInTurn && (now - lastActivity >= IDLE_AUTO_STOP_MS)) {
+                        webSocket?.send("{\"type\":\"audio_end\"}")
+                        FlashlockStateStore.setMicMuted(true)
+                        FlashlockStateStore.setLiveStatus("Listening paused - tap Orb or Mic to speak")
+                        continue
+                    }
                 }
 
                 val b64 = Base64.encodeToString(outBytes, Base64.NO_WRAP)
@@ -638,6 +697,10 @@ class LiveVoiceClient(
 
                 "turn_complete" -> {
                     resetNextAiTranscript = true
+                    lastListeningResumeMs = System.currentTimeMillis()
+                    if (!FlashlockStateStore.state.value.isMicMuted) {
+                        FlashlockStateStore.setLiveStatus("Listening")
+                    }
                 }
 
                 "user_transcript" -> {

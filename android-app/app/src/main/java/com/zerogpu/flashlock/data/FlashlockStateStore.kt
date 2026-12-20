@@ -25,6 +25,13 @@ data class DetectedTransaction(
     val votes: Int = 1,
 )
 
+data class ChatMessage(
+    val id: Long,
+    val isUser: Boolean,
+    val text: String,
+    val timestampMs: Long = System.currentTimeMillis(),
+)
+
 data class FlashlockUiState(
     val isGuardianActive: Boolean = false,
     val accessibilityConnected: Boolean = false,
@@ -41,6 +48,7 @@ data class FlashlockUiState(
     val calmPrompt: String = "Take a deep breath.",
     val spokenTranscript: String = "",
     val aiTranscript: String = "",
+    val chatMessages: List<ChatMessage> = emptyList(),
     val lastNotifSummary: String = "",
     val visibleScreenSummary: String = "",
     val activePackageName: String = "",
@@ -218,8 +226,24 @@ object FlashlockStateStore {
             } else {
                 (cur.spokenTranscript + " " + clean).takeLast(1600)
             }
+            val updatedChat = appendOrMergeChat(cur.chatMessages, isUser = true, chunk = clean, reset = false)
             cur.copy(
                 spokenTranscript = combined,
+                chatMessages = updatedChat,
+                coercionClues = (cur.coercionClues + newClues).distinct(),
+            )
+        }
+    }
+
+    fun addUserTextMessage(text: String) {
+        val clean = PrivacyRedactor.redact(text.trim())
+        if (clean.isEmpty()) return
+        val newClues = detectClues(clean)
+        _state.update { cur ->
+            val msg = ChatMessage(id = System.nanoTime(), isUser = true, text = clean)
+            cur.copy(
+                spokenTranscript = (if (cur.spokenTranscript.isBlank()) clean else "${cur.spokenTranscript} $clean").takeLast(1600),
+                chatMessages = (cur.chatMessages + msg).takeLast(40),
                 coercionClues = (cur.coercionClues + newClues).distinct(),
             )
         }
@@ -230,7 +254,25 @@ object FlashlockStateStore {
         _state.update { cur ->
             val base = if (reset) "" else cur.aiTranscript
             val next = (base + chunk).trimStart().takeLast(600)
-            cur.copy(aiTranscript = next)
+            val updatedChat = appendOrMergeChat(cur.chatMessages, isUser = false, chunk = chunk, reset = reset)
+            cur.copy(aiTranscript = next, chatMessages = updatedChat)
+        }
+    }
+
+    private fun appendOrMergeChat(
+        list: List<ChatMessage>,
+        isUser: Boolean,
+        chunk: String,
+        reset: Boolean,
+    ): List<ChatMessage> {
+        val clean = chunk.trimStart()
+        if (clean.isEmpty()) return list
+        val last = list.lastOrNull()
+        return if (!reset && last != null && last.isUser == isUser && (System.currentTimeMillis() - last.timestampMs) < 12_000L) {
+            val sep = if (isUser && last.text.isNotEmpty() && !last.text.endsWith(" ")) " " else ""
+            list.dropLast(1) + last.copy(text = (last.text + sep + chunk).trimStart().takeLast(900), timestampMs = System.currentTimeMillis())
+        } else {
+            (list + ChatMessage(id = System.nanoTime(), isUser = isUser, text = clean)).takeLast(40)
         }
     }
 
@@ -309,6 +351,7 @@ object FlashlockStateStore {
             cur.copy(
                 spokenTranscript = "",
                 aiTranscript = "",
+                chatMessages = emptyList(),
                 lastNotifSummary = "",
                 visibleScreenSummary = "",
                 framesRead = 0,

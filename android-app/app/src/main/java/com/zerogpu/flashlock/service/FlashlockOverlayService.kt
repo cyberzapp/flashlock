@@ -30,18 +30,24 @@ import android.text.TextUtils
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.animation.OvershootInterpolator
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.zerogpu.flashlock.MainActivity
 import com.zerogpu.flashlock.R
+import com.zerogpu.flashlock.data.ChatMessage
 import com.zerogpu.flashlock.data.FlashlockStateStore
 import com.zerogpu.flashlock.network.FlashlockApiClient
 import com.zerogpu.flashlock.network.LiveVoiceClient
@@ -65,6 +71,9 @@ class FlashlockOverlayService : Service() {
 
         const val ACTION_START = "com.zerogpu.flashlock.ACTION_START"
         const val ACTION_STOP = "com.zerogpu.flashlock.ACTION_STOP"
+        const val ACTION_OPEN_CHAT = "com.zerogpu.flashlock.ACTION_OPEN_CHAT"
+        const val ACTION_SEND_TEXT = "com.zerogpu.flashlock.ACTION_SEND_TEXT"
+        const val EXTRA_TEXT_MESSAGE = "extra_text_message"
         const val EXTRA_RESULT_CODE = "extra_mp_result_code"
         const val EXTRA_RESULT_DATA = "extra_mp_result_data"
 
@@ -94,6 +103,21 @@ class FlashlockOverlayService : Service() {
             }
             context.startService(intent)
         }
+
+        fun openFloatingChat(context: Context) {
+            val intent = Intent(context, FlashlockOverlayService::class.java).apply {
+                action = ACTION_OPEN_CHAT
+            }
+            context.startService(intent)
+        }
+
+        fun sendTextToLiveSession(context: Context, message: String) {
+            val intent = Intent(context, FlashlockOverlayService::class.java).apply {
+                action = ACTION_SEND_TEXT
+                putExtra(EXTRA_TEXT_MESSAGE, message)
+            }
+            context.startService(intent)
+        }
     }
 
     private lateinit var windowManager: WindowManager
@@ -104,7 +128,7 @@ class FlashlockOverlayService : Service() {
     private var liveVoiceClient: LiveVoiceClient? = null
     private var screenCaptureManager: ScreenCaptureManager? = null
 
-    // 3 TYPE_APPLICATION_OVERLAY windows
+    // Overlay windows (Orb, Collapsed Caption, Dock, Drag-to-Close Cross Target, Floating Text Chat)
     private var orbRoot: FrameLayout? = null
     private var orbParams: WindowManager.LayoutParams? = null
     private var orbSilkView: SilkBlueOrbView? = null
@@ -112,6 +136,20 @@ class FlashlockOverlayService : Service() {
     private var captionRoot: FrameLayout? = null
     private var captionParams: WindowManager.LayoutParams? = null
     private var collapsedCaptionText: TextView? = null
+
+    private var dismissRoot: LinearLayout? = null
+    private var dismissCircle: FrameLayout? = null
+    private var dismissLabel: TextView? = null
+    private var isHoveringDismiss = false
+
+    private var chatRoot: LinearLayout? = null
+    private var chatParams: WindowManager.LayoutParams? = null
+    private var chatScrollView: ScrollView? = null
+    private var chatMessagesContainer: LinearLayout? = null
+    private var chatInputEdit: EditText? = null
+    private var chatStatusText: TextView? = null
+    private var isChatOpen = false
+    private var lastRenderedChatSig = ""
 
     private var dockRoot: LinearLayout? = null
     private var dockParams: WindowManager.LayoutParams? = null
@@ -153,9 +191,24 @@ class FlashlockOverlayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_OPEN_CHAT -> {
+                if (orbRoot != null) {
+                    openChatOverlay()
+                    return START_NOT_STICKY
+                }
+            }
+            ACTION_SEND_TEXT -> {
+                val msg = intent.getStringExtra(EXTRA_TEXT_MESSAGE)?.trim().orEmpty()
+                if (msg.isNotEmpty()) {
+                    liveVoiceClient?.sendUserText(msg)
+                }
+                return START_NOT_STICKY
+            }
         }
 
         val hasProjectionExtra = intent?.hasExtra(EXTRA_RESULT_DATA) == true
@@ -360,6 +413,7 @@ class FlashlockOverlayService : Service() {
                         startX = p.x
                         startY = p.y
                         dragged = false
+                        isHoveringDismiss = false
                         v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90L).start()
                         return true
                     }
@@ -369,10 +423,32 @@ class FlashlockOverlayService : Service() {
                         val dy = event.rawY - downRawY
                         if (!dragged && (kotlin.math.abs(dx) > touchSlop || kotlin.math.abs(dy) > touchSlop)) {
                             dragged = true
+                            showDismissTarget()
                         }
                         if (dragged) {
                             p.x = (startX + dx.toInt()).coerceIn(-dp(10), screenW - dp(74))
-                            p.y = (startY + dy.toInt()).coerceIn(dp(36), screenH - dp(120))
+                            p.y = (startY + dy.toInt()).coerceIn(dp(36), screenH - dp(84))
+
+                            // Check magnetic proximity to bottom-center Cross (X) dismiss target
+                            val orbCenterX = p.x + orbBoxSize * 0.5f
+                            val orbCenterY = p.y + orbBoxSize * 0.5f
+                            val targetX = screenW * 0.5f
+                            val targetY = screenH - dp(86).toFloat()
+                            val dist = kotlin.math.hypot((orbCenterX - targetX).toDouble(), (orbCenterY - targetY).toDouble())
+                            val inZone = dist < dp(96)
+
+                            if (inZone != isHoveringDismiss) {
+                                isHoveringDismiss = inZone
+                                updateDismissHoverVisual(inZone)
+                                if (inZone) {
+                                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                }
+                            }
+                            if (inZone) {
+                                // Gentle magnetic pull onto the X target
+                                p.x = (targetX - orbBoxSize * 0.5f).toInt()
+                                p.y = (targetY - orbBoxSize * 0.5f).toInt()
+                            }
                             safeUpdateViewLayout(orbContainer, p)
                         }
                         return true
@@ -380,14 +456,26 @@ class FlashlockOverlayService : Service() {
 
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                         v.animate().scaleX(1f).scaleY(1f).setDuration(120L).start()
-                        if (!dragged && event.actionMasked == MotionEvent.ACTION_UP) {
-                            expandToDock()
-                        } else {
+                        if (dragged) {
+                            hideDismissTarget()
+                            if (isHoveringDismiss && event.actionMasked == MotionEvent.ACTION_UP) {
+                                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                stopSelf()
+                                return true
+                            }
                             // Snap gently to nearest screen edge so content stays unobstructed
                             val targetX = if (p.x + orbBoxSize / 2 < screenW / 2) dp(4) else (screenW - dp(88))
                             p.x = targetX
+                            p.y = p.y.coerceIn(dp(44), screenH - dp(150))
                             safeUpdateViewLayout(orbContainer, p)
+                        } else if (event.actionMasked == MotionEvent.ACTION_UP) {
+                            // If listening auto-paused after silence, tapping orb also wakes listening smoothly!
+                            if (FlashlockStateStore.state.value.isMicMuted) {
+                                liveVoiceClient?.resumeListening()
+                            }
+                            expandToDock()
                         }
+                        isHoveringDismiss = false
                         return true
                     }
                 }
@@ -479,7 +567,12 @@ class FlashlockOverlayService : Service() {
             setPadding(dp(10), dp(8), dp(10), dp(8))
         }
 
-        // Button 1: [ + ] (ic_dock_add) -> Opens MainActivity
+        // Button 1: [ Chat ] (ic_dock_chat) -> Opens Floating Text Chat right over any app!
+        val (chatBtn, _) = createDockVectorButton(R.drawable.ic_dock_chat, "Text Chat") {
+            openChatOverlay()
+        }
+
+        // Button 2: [ + ] (ic_dock_add) -> Opens MainActivity
         val (addBtn, _) = createDockVectorButton(R.drawable.ic_dock_add, "Open Flashlock") {
             scheduleAutoCollapse()
             val launch = Intent(this, MainActivity::class.java).apply {
@@ -489,14 +582,14 @@ class FlashlockOverlayService : Service() {
             collapseToOrb()
         }
 
-        // Button 2: [ Shield-Lock ] (ic_dock_freeze) -> Emergency Freeze & Portal Auto-Fill
+        // Button 3: [ Shield-Lock ] (ic_dock_freeze) -> Emergency Freeze & Portal Auto-Fill
         val (freezeBtn, _) = createDockVectorButton(R.drawable.ic_dock_freeze, "Emergency Freeze") {
             scheduleAutoCollapse()
             triggerFreezeAndOpenPortal("Manual shield freeze tapped from floating dock")
         }
         dockFreezeBtnContainer = freezeBtn
 
-        // Element 3: [ 116x56dp Horizontal Blue Silk Pill Orb ] -> Tapping collapses back to orb
+        // Element 4: [ 96x52dp Horizontal Blue Silk Pill Orb ] -> Tapping collapses back to orb
         val silkPill = SilkBlueOrbView(this, isPillMode = true).apply {
             contentDescription = "Collapse voice dock"
             setOnClickListener {
@@ -505,25 +598,31 @@ class FlashlockOverlayService : Service() {
         }
         dockSilkPillView = silkPill
 
-        // Button 4: [ Mic ] (ic_dock_mic / ic_dock_mic_off) -> Toggle Mute
+        // Button 5: [ Mic ] (ic_dock_mic / ic_dock_mic_off) -> Toggle Mute / Resume Listening
         val (micBtn, micIcon) = createDockVectorButton(R.drawable.ic_dock_mic, "Toggle Microphone") {
             scheduleAutoCollapse()
-            val nextMuted = !FlashlockStateStore.state.value.isMicMuted
-            FlashlockStateStore.setMicMuted(nextMuted)
+            val currentlyMuted = FlashlockStateStore.state.value.isMicMuted
+            if (currentlyMuted) {
+                liveVoiceClient?.resumeListening()
+            } else {
+                FlashlockStateStore.setMicMuted(true)
+                FlashlockStateStore.setLiveStatus("Microphone muted")
+            }
         }
         dockMicBtnContainer = micBtn
         dockMicIconView = micIcon
 
-        // Button 5: [ Close ] (ic_dock_close) -> Stop Guardian Session
+        // Button 6: [ Close ] (ic_dock_close) -> Stop Guardian Session
         val (closeBtn, _) = createDockVectorButton(R.drawable.ic_dock_close, "End Session") {
             stopSelf()
         }
 
-        val btnSize = dp(44)
-        val gap = dp(8)
+        val btnSize = dp(40)
+        val gap = dp(6)
+        barRow.addView(chatBtn, LinearLayout.LayoutParams(btnSize, btnSize).apply { marginEnd = gap })
         barRow.addView(addBtn, LinearLayout.LayoutParams(btnSize, btnSize).apply { marginEnd = gap })
         barRow.addView(freezeBtn, LinearLayout.LayoutParams(btnSize, btnSize).apply { marginEnd = gap })
-        barRow.addView(silkPill, LinearLayout.LayoutParams(dp(116), dp(56)).apply { marginEnd = gap })
+        barRow.addView(silkPill, LinearLayout.LayoutParams(dp(92), dp(50)).apply { marginEnd = gap })
         barRow.addView(micBtn, LinearLayout.LayoutParams(btnSize, btnSize).apply { marginEnd = gap })
         barRow.addView(closeBtn, LinearLayout.LayoutParams(btnSize, btnSize))
 
@@ -558,20 +657,403 @@ class FlashlockOverlayService : Service() {
             y = dp(26)
         }
 
+        // 4. Bottom-Center Drag-to-Close Cross (X) Target (Gemini / ChatGPT style)
+        val dismissIcon = ImageView(this).apply {
+            setImageDrawable(ContextCompat.getDrawable(this@FlashlockOverlayService, R.drawable.ic_dock_close))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+        }
+        val dCircle = FrameLayout(this).apply {
+            background = roundedRectDrawable(
+                fillColor = Color.parseColor("#E61C1F26"),
+                cornerRadiusPx = dp(999).toFloat(),
+                strokeWidthPx = dp(2),
+                strokeColor = Color.parseColor("#64748B"),
+            )
+            addView(dismissIcon, FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER))
+        }
+        dismissCircle = dCircle
+
+        val dLbl = TextView(this).apply {
+            text = "Drag here to close"
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            background = roundedRectDrawable(Color.parseColor("#CC0F172A"), dp(999).toFloat())
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+        }
+        dismissLabel = dLbl
+
+        val dTargetRoot = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            visibility = View.GONE
+            alpha = 0f
+            addView(dCircle, LinearLayout.LayoutParams(dp(64), dp(64)))
+            addView(
+                dLbl,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(8) },
+            )
+        }
+        val dismissParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = dp(42)
+        }
+
+        // 5. Floating Text Chat Overlay (chat without voice over ANY app!)
+        val cRoot = buildFloatingChatPanel(screenW)
+        val chParams = WindowManager.LayoutParams(
+            (screenW - dp(24)).coerceAtMost(dp(400)),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, // Becomes focusable ONLY while chat is open!
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = dp(16)
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        }
+
         try {
             windowManager.addView(cCard, cParams)
+            windowManager.addView(dTargetRoot, dismissParams)
             windowManager.addView(orbContainer, oParams)
             windowManager.addView(dRoot, dParams)
+            windowManager.addView(cRoot, chParams)
 
             captionRoot = cCard
             captionParams = cParams
+            dismissRoot = dTargetRoot
             orbRoot = orbContainer
             orbParams = oParams
             dockRoot = dRoot
             dockParams = dParams
+            chatRoot = cRoot
+            chatParams = chParams
         } catch (e: Exception) {
             Log.e(TAG, "Failed to attach overlay windows: ${e.message}")
         }
+    }
+
+    private fun showDismissTarget() {
+        val target = dismissRoot ?: return
+        target.visibility = View.VISIBLE
+        target.alpha = 0f
+        target.translationY = dp(40).toFloat()
+        target.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(180L)
+            .setInterpolator(OvershootInterpolator(1.1f))
+            .start()
+    }
+
+    private fun updateDismissHoverVisual(hovering: Boolean) {
+        val circle = dismissCircle ?: return
+        circle.background = roundedRectDrawable(
+            fillColor = if (hovering) Color.parseColor("#E6DC2626") else Color.parseColor("#E61C1F26"),
+            cornerRadiusPx = dp(999).toFloat(),
+            strokeWidthPx = dp(2),
+            strokeColor = if (hovering) Color.parseColor("#FCA5A5") else Color.parseColor("#64748B"),
+        )
+        val scale = if (hovering) 1.24f else 1.0f
+        circle.animate().scaleX(scale).scaleY(scale).setDuration(130L).start()
+        dismissLabel?.text = if (hovering) "Release to turn off" else "Drag here to close"
+    }
+
+    private fun hideDismissTarget() {
+        val target = dismissRoot ?: return
+        target.animate()
+            .alpha(0f)
+            .translationY(dp(36).toFloat())
+            .setDuration(150L)
+            .withEndAction {
+                target.visibility = View.GONE
+                dismissCircle?.scaleX = 1f
+                dismissCircle?.scaleY = 1f
+            }
+            .start()
+    }
+
+    private fun buildFloatingChatPanel(screenW: Int): LinearLayout {
+        val titleTxt = TextView(this).apply {
+            text = "Flashlock Text Chat"
+            setTextColor(Color.parseColor("#F5F7FA"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        val statusTxt = TextView(this).apply {
+            text = "Type to chat, freeze, or edit fields"
+            setTextColor(Color.parseColor("#94A3B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+        }
+        chatStatusText = statusTxt
+
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(titleTxt)
+            addView(statusTxt)
+        }
+
+        val closeIcon = ImageView(this).apply {
+            setImageDrawable(ContextCompat.getDrawable(this@FlashlockOverlayService, R.drawable.ic_dock_close))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+        }
+        val closeBtn = FrameLayout(this).apply {
+            contentDescription = "Minimize chat"
+            background = roundedRectDrawable(Color.parseColor("#1F2430"), dp(999).toFloat(), dp(1), Color.parseColor("#2E374B"))
+            addView(closeIcon, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
+            setOnClickListener { closeChatOverlay() }
+        }
+
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(closeBtn, LinearLayout.LayoutParams(dp(34), dp(34)))
+        }
+
+        val msgList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(6), 0, dp(6))
+        }
+        chatMessagesContainer = msgList
+
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(
+                msgList,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+        }
+        chatScrollView = scroll
+
+        // Quick action chips for 1-tap text commands
+        val quickRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        listOf("Freeze it", "Click Next", "Open FlowPay").forEach { cmd ->
+            val chip = TextView(this).apply {
+                text = cmd
+                setTextColor(Color.parseColor("#CBD5E1"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                background = roundedRectDrawable(Color.parseColor("#1D2332"), dp(999).toFloat(), dp(1), Color.parseColor("#2E3A52"))
+                setPadding(dp(11), dp(5), dp(11), dp(5))
+                setOnClickListener {
+                    liveVoiceClient?.sendUserText(cmd)
+                }
+            }
+            quickRow.addView(
+                chip,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { marginEnd = dp(6) },
+            )
+        }
+
+        val input = EditText(this).apply {
+            hint = "Message Flashlock..."
+            setHintTextColor(Color.parseColor("#64748B"))
+            setTextColor(Color.parseColor("#F8FAFC"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            maxLines = 3
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            background = roundedRectDrawable(Color.parseColor("#0D111A"), dp(16).toFloat(), dp(1), Color.parseColor("#283044"))
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEND) {
+                    sendTypedChatInput()
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        chatInputEdit = input
+
+        val sendIcon = ImageView(this).apply {
+            setImageDrawable(ContextCompat.getDrawable(this@FlashlockOverlayService, R.drawable.ic_dock_send))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+        }
+        val sendBtn = FrameLayout(this).apply {
+            contentDescription = "Send text message"
+            background = roundedRectDrawable(Color.parseColor("#2B59FF"), dp(999).toFloat())
+            addView(sendIcon, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+            setOnClickListener { sendTypedChatInput() }
+        }
+
+        val inputRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(input, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+            addView(sendBtn, LinearLayout.LayoutParams(dp(44), dp(44)))
+        }
+
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            background = roundedRectDrawable(
+                fillColor = Color.parseColor("#F514161B"),
+                cornerRadiusPx = dp(22).toFloat(),
+                strokeWidthPx = dp(1),
+                strokeColor = Color.parseColor("#2E3A52"),
+            )
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            addView(headerRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            addView(
+                scroll,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(190)).apply {
+                    topMargin = dp(8)
+                    bottomMargin = dp(8)
+                },
+            )
+            addView(
+                quickRow,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(8)
+                },
+            )
+            addView(inputRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
+    }
+
+    private fun sendTypedChatInput() {
+        val text = chatInputEdit?.text?.toString()?.trim().orEmpty()
+        if (text.isEmpty()) return
+        chatInputEdit?.setText("")
+        liveVoiceClient?.sendUserText(text)
+    }
+
+    private fun openChatOverlay() {
+        val root = chatRoot ?: return
+        val params = chatParams ?: return
+        mainHandler.removeCallbacks(autoCollapseRunnable)
+        mainHandler.removeCallbacks(hideCollapsedCaptionRunnable)
+        isDockExpanded = false
+        isChatOpen = true
+
+        orbRoot?.visibility = View.GONE
+        dockRoot?.visibility = View.GONE
+        captionRoot?.visibility = View.GONE
+
+        // Make chat window focusable so soft keyboard appears smoothly over any app
+        params.flags = WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+        safeUpdateViewLayout(root, params)
+
+        root.visibility = View.VISIBLE
+        root.alpha = 0f
+        root.translationY = dp(28).toFloat()
+        root.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(220L)
+            .setInterpolator(OvershootInterpolator(1.08f))
+            .start()
+
+        renderChatMessages(FlashlockStateStore.state.value.chatMessages)
+
+        chatInputEdit?.let { edit ->
+            edit.requestFocus()
+            mainHandler.postDelayed({
+                try {
+                    val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                    imm.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT)
+                } catch (_: Exception) {
+                }
+            }, 140L)
+        }
+    }
+
+    private fun closeChatOverlay() {
+        if (!isChatOpen) return
+        val root = chatRoot ?: return
+        val params = chatParams ?: return
+        isChatOpen = false
+
+        try {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            imm.hideSoftInputFromWindow(root.windowToken, 0)
+        } catch (_: Exception) {
+        }
+
+        // Immediately restore FLAG_NOT_FOCUSABLE so underlying app regains normal focus
+        params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        safeUpdateViewLayout(root, params)
+
+        root.animate()
+            .alpha(0f)
+            .translationY(dp(20).toFloat())
+            .setDuration(160L)
+            .withEndAction {
+                root.visibility = View.GONE
+                orbRoot?.visibility = View.VISIBLE
+            }
+            .start()
+    }
+
+    private fun renderChatMessages(messages: List<ChatMessage>) {
+        val container = chatMessagesContainer ?: return
+        val sig = messages.joinToString("|") { "${it.id}:${it.text.length}" }
+        if (sig == lastRenderedChatSig) return
+        lastRenderedChatSig = sig
+
+        container.removeAllViews()
+        if (messages.isEmpty()) {
+            val emptyTxt = TextView(this).apply {
+                text = "Type a question in Bengali, Hindi, or English — e.g. \"Freeze it\" or \"Change Police Station to Jadavpur Cyber PS\"."
+                setTextColor(Color.parseColor("#94A3B8"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setPadding(dp(6), dp(14), dp(6), dp(14))
+            }
+            container.addView(emptyTxt)
+            return
+        }
+
+        for (m in messages.takeLast(16)) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = if (m.isUser) Gravity.END else Gravity.START
+            }
+            val bubble = TextView(this).apply {
+                text = m.text
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setLineSpacing(dp(2).toFloat(), 1.05f)
+                background = roundedRectDrawable(
+                    fillColor = if (m.isUser) Color.parseColor("#2B59FF") else Color.parseColor("#1E2433"),
+                    cornerRadiusPx = dp(16).toFloat(),
+                )
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                maxWidth = dp(270)
+            }
+            row.addView(
+                bubble,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+            container.addView(
+                row,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = dp(6) },
+            )
+        }
+        chatScrollView?.post { chatScrollView?.fullScroll(View.FOCUS_DOWN) }
     }
 
     private fun createDockVectorButton(
@@ -857,7 +1339,12 @@ class FlashlockOverlayService : Service() {
                     dockCaptionCard?.visibility = View.GONE
                 }
 
-                // Non-interrupting silent context updates + backend transaction sync for conversational memory
+        if (isChatOpen) {
+            chatStatusText?.text = st.liveStatus
+            renderChatMessages(st.chatMessages)
+        }
+
+        // Non-interrupting silent context updates + backend transaction sync for conversational memory
                 if (st.liveVoiceConnected) {
                     val allTxs = st.transactions
                     val utrSig = allTxs.joinToString(",") { "${it.utr}:${it.amount}:${it.selectedForFreeze}:${it.status}" }
@@ -905,7 +1392,7 @@ class FlashlockOverlayService : Service() {
     private fun removeOverlayWindows() {
         mainHandler.removeCallbacks(autoCollapseRunnable)
         mainHandler.removeCallbacks(hideCollapsedCaptionRunnable)
-        listOf(orbRoot, captionRoot, dockRoot).forEach { v ->
+        listOf(orbRoot, captionRoot, dockRoot, dismissRoot, chatRoot).forEach { v ->
             if (v != null) {
                 try {
                     windowManager.removeView(v)
@@ -916,9 +1403,17 @@ class FlashlockOverlayService : Service() {
         orbRoot = null
         captionRoot = null
         dockRoot = null
+        dismissRoot = null
+        dismissCircle = null
+        dismissLabel = null
+        chatRoot = null
+        chatScrollView = null
+        chatMessagesContainer = null
+        chatInputEdit = null
         orbSilkView = null
         dockSilkPillView = null
         isDockExpanded = false
+        isChatOpen = false
     }
 
     private fun ensureNotificationChannel() {
