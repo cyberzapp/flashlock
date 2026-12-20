@@ -53,6 +53,7 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
@@ -99,7 +100,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -583,6 +584,18 @@ private fun FlashlockSanctuaryScreen(
                         Toast.makeText(context, "Session wiped from RAM", Toast.LENGTH_SHORT).show()
                     }
                 },
+                onOpenEvidencePdf = { docketId ->
+                    val pdfUrl = "${uiState.backendBaseUrl.trimEnd('/')}/api/download/$docketId.pdf"
+                    try {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse(pdfUrl)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            },
+                        )
+                    } catch (_: Exception) {
+                        Toast.makeText(context, "No browser/PDF viewer available", Toast.LENGTH_SHORT).show()
+                    }
+                },
             )
         }
     }
@@ -998,6 +1011,7 @@ private fun EndpointsAndToolsSheetContent(
     onSaveEndpoints: (String, String) -> Unit,
     onScanScreenshot: () -> Unit,
     onResetCase: () -> Unit,
+    onOpenEvidencePdf: (String) -> Unit,
 ) {
     var backendInput by remember(uiState.backendBaseUrl) { mutableStateOf(uiState.backendBaseUrl) }
     var portalInput by remember(uiState.targetPortalUrl) { mutableStateOf(uiState.targetPortalUrl) }
@@ -1078,6 +1092,29 @@ private fun EndpointsAndToolsSheetContent(
                 Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Wipe Session", fontSize = 12.5.sp)
+            }
+        }
+
+        if (uiState.lastDocketId.isNotBlank()) {
+            Button(
+                onClick = { onOpenEvidencePdf(uiState.lastDocketId) },
+                colors = ButtonDefaults.buttonColors(containerColor = SurfaceGlass, contentColor = TextPrimary),
+                border = BorderStroke(1.dp, CobaltPrimary.copy(alpha = 0.7f)),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Description,
+                    contentDescription = null,
+                    tint = CobaltPrimary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Open Police Evidence PDF (${uiState.lastDocketId})",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
 

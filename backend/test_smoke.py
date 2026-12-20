@@ -23,7 +23,8 @@ from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
 import main
-from live_voice import verbal_freeze_confirmed
+from live_voice import build_live_config
+from voice_welcome import voice_name, welcome_pcm
 from utr_consensus import UTRConsensusTracker, validate_npci_julian
 
 PASSED: list = []
@@ -58,13 +59,13 @@ def test_consensus() -> None:
           and not validate_npci_julian("639994079912")["valid"], "6-354 valid, 6-999 rejected")
 
 
-def test_verbal_safety_net() -> None:
-    check("Verbal freeze safety net (EN/BN/HI)",
-          verbal_freeze_confirmed("Okay, I'm freezing those transfers right now.")
-          and verbal_freeze_confirmed("চিন্তা করবেন না, আমি এখনই ফ্রিজ করে দিচ্ছি।")
-          and verbal_freeze_confirmed("मैं अभी फ्रीज कर रही हूँ।")
-          and not verbal_freeze_confirmed("Shall I freeze these transfers?"),
-          "confirmations detected, questions ignored")
+def test_voice_config() -> None:
+    speech = build_live_config().speech_config
+    check("Shared live and welcome voice",
+          speech.voice_config.prebuilt_voice_config.voice_name == voice_name())
+    pcm = welcome_pcm()
+    check("Optional TTS cache is raw PCM or falls back to Live",
+          not pcm or (not pcm.startswith(b"RIFF") and len(pcm) % 2 == 0))
 
 
 def _blurred_jpeg_b64() -> str:
@@ -90,6 +91,9 @@ def test_api() -> None:
     r = client.get("/api/health")
     check("Health", r.status_code == 200 and r.json()["status"] == "ok",
           f"gemini_configured={r.json().get('gemini_configured')}")
+
+    r_desk = client.get("/desk")
+    check("Nodal Desk UI", r_desk.status_code == 200 and "Flashlock 1930 Nodal Freeze Desk" in r_desk.text)
 
     sid = client.post("/api/session/new").json()["session_id"]
     check("Session create", bool(re.fullmatch(r"[0-9a-f]{10}", sid)), f"session_id={sid}")
@@ -148,6 +152,6 @@ def test_api() -> None:
 if __name__ == "__main__":
     print("=== Flashlock backend smoke test ===")
     test_consensus()
-    test_verbal_safety_net()
+    test_voice_config()
     test_api()
     print(f"\nALL {len(PASSED)} CHECKS PASSED")

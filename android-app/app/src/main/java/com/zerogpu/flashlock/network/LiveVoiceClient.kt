@@ -21,10 +21,12 @@ import androidx.core.content.ContextCompat
 import com.zerogpu.flashlock.data.FlashlockStateStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -50,6 +52,7 @@ class LiveVoiceClient(
         private const val MIC_CHUNK_BYTES = 2560 // 80 ms @ 16kHz PCM16 mono
         private const val ECHO_TAIL_MS = 180L
         private const val BARGE_IN_RMS_THRESHOLD = 0.085f
+        private const val MAX_RECONNECT_ATTEMPTS = 4
     }
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -77,9 +80,13 @@ class LiveVoiceClient(
     @Volatile
     private var resetNextAiTranscript = true
 
+    @Volatile
+    private var reconnectAttempts = 0
+
     private var playbackChannel = Channel<ByteArray>(capacity = 512)
     private var playbackJob: Job? = null
     private var micJob: Job? = null
+    private var reconnectJob: Job? = null
 
     private var audioTrack: AudioTrack? = null
     private val trackLock = Any()
@@ -91,23 +98,31 @@ class LiveVoiceClient(
     fun start() {
         if (isRunning) return
         isRunning = true
+        reconnectAttempts = 0
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         playbackChannel = Channel(capacity = 512)
 
         configureLoudspeakerCommunicationAudio()
         startPlaybackWorker()
+        connectWebSocket()
+    }
 
+    private fun connectWebSocket() {
+        if (!isRunning) return
         scope.launch {
             val baseUrl = FlashlockStateStore.state.value.backendBaseUrl
             val sid = FlashlockApiClient.ensureSessionSync(baseUrl)
             val wsUrl = toWebSocketBase(baseUrl) + "/ws/live/$sid"
             Log.i(TAG, "Connecting Gemini 4 Live WebSocket: $wsUrl")
-            FlashlockStateStore.setLiveStatus("Connecting...")
+            FlashlockStateStore.setLiveStatus(
+                if (reconnectAttempts > 0) "Reconnecting ($reconnectAttempts/$MAX_RECONNECT_ATTEMPTS)..." else "Connecting...",
+            )
 
             val req = Request.Builder().url(wsUrl).build()
             webSocket = wsClient.newWebSocket(req, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     Log.i(TAG, "Live WebSocket opened")
+                    reconnectAttempts = 0
                     FlashlockStateStore.setLiveVoiceConnected(true, "Connected")
                     startMicCapture()
                 }
@@ -118,20 +133,46 @@ class LiveVoiceClient(
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                     Log.e(TAG, "Live WebSocket failure: ${t.message}")
-                    FlashlockStateStore.setLiveVoiceConnected(false, "Backend offline (check adb reverse)")
+                    FlashlockStateStore.setLiveVoiceConnected(false, "Reconnecting...")
+                    scheduleAutoReconnect()
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     Log.i(TAG, "Live WebSocket closed ($code): $reason")
                     FlashlockStateStore.setLiveVoiceConnected(false, "Disconnected")
+                    if (isRunning && code != 1000) {
+                        scheduleAutoReconnect()
+                    }
                 }
             })
+        }
+    }
+
+    private fun scheduleAutoReconnect() {
+        if (!isRunning) return
+        if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+            FlashlockStateStore.setLiveStatus("Backend offline (check adb reverse)")
+            return
+        }
+        reconnectAttempts += 1
+        val attempt = reconnectAttempts
+        val backoffMs = 1200L * (1L shl (attempt - 1)).coerceAtMost(8L)
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            Log.i(TAG, "Scheduling Live WebSocket auto-reconnect #$attempt in ${backoffMs}ms")
+            delay(backoffMs)
+            if (isActive && isRunning) {
+                connectWebSocket()
+            }
         }
     }
 
     fun stop() {
         if (!isRunning) return
         isRunning = false
+
+        reconnectJob?.cancel()
+        reconnectJob = null
 
         try {
             webSocket?.close(1000, "Session ended")
@@ -218,6 +259,7 @@ class LiveVoiceClient(
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     private fun startPlaybackWorker() {
         val minBuf = AudioTrack.getMinBufferSize(
             OUTPUT_SAMPLE_RATE,

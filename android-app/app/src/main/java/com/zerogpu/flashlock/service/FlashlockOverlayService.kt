@@ -200,13 +200,14 @@ class FlashlockOverlayService : Service() {
         ensureOverlayWindows()
         ensureLiveEngineStarted()
 
-        if (hasProjectionExtra && intent != null) {
-            val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+        if (hasProjectionExtra) {
+            val nonNullIntent = intent!!
+            val resultCode = nonNullIntent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
             val resultData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+                nonNullIntent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
             } else {
                 @Suppress("DEPRECATION")
-                intent.getParcelableExtra(EXTRA_RESULT_DATA)
+                nonNullIntent.getParcelableExtra(EXTRA_RESULT_DATA)
             }
             if (resultCode == Activity.RESULT_OK && resultData != null) {
                 startLiveScreenVision(resultCode, resultData)

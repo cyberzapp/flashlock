@@ -2,86 +2,353 @@
 
 **Stolen money frozen in seconds — zero forms, real-time Gemini 4 Live voice, continuous 1 FPS screen vision, and autonomous Android screen control.**
 
-- **Event:** Hack Sangram (Kernel 1.0), Dept. of IT, Jadavpur University — Problem Statement #4: *Death to Dashboards*
-- **Team:** ZeroGPU (**Suman Das** — Lead Systems Engineer, **Joydeep Dutta** — Demo & Stage Operations)
-- **Ethical Boundary:** Flashlock NEVER submits test complaints to real `cybercrime.gov.in`. Every demo run routes strictly to the Firebase-hosted **National Cyber Crime Reporting Portal Replica** (`https://dummy-cybercrime.web.app/?mode=form&autofill=1`), visibly labeled `DEMO REPLICA - Hack Sangram Safe Simulation`.
+Built by **Team ZeroGPU** (**Suman Das** — Lead Systems Engineer, **Joydeep Dutta** — Demo & Stage Operations) for **Hack Sangram (Kernel 1.0), Dept. of IT, Jadavpur University** — *Problem Statement #4: Death to Dashboards*.
+
+[![Latest Release](https://img.shields.io/github/v/release/cyberzapp/flashlock?label=Download%20Flashlock%20APK&color=2B59FF&style=for-the-badge)](https://github.com/cyberzapp/flashlock/releases/latest)
+[![Android Min SDK](https://img.shields.io/badge/Android-8.0%2B%20(API%2026--34)-14161B?style=for-the-badge)](https://github.com/cyberzapp/flashlock/releases/latest)
+[![Gemini 4 Live](https://img.shields.io/badge/Gemini%204%20Live-v1beta%20Full--Duplex-2B59FF?style=for-the-badge)](#system-architecture)
+
+> **Direct APK Download:** Grab the latest pre-built Android package from [**GitHub Releases (`v1.0.0`) -> `Flashlock.apk`**](https://github.com/cyberzapp/flashlock/releases/latest).
+>
+> **Ethical Simulation Boundary:** Flashlock never submits test complaints to live `cybercrime.gov.in`. All demo runs route strictly to the Firebase-hosted **National Cyber Crime Reporting Portal Replica** (`https://dummy-cybercrime.web.app/?mode=form&autofill=1`), visibly labeled `DEMO REPLICA - Hack Sangram Safe Simulation`.
 
 ---
 
-## 1. Repository Architecture
+## Why Flashlock?
+
+During an active UPI or "digital arrest" scam, victims have a narrow **golden hour** to report 12-digit UTRs before stolen funds are layered across mule accounts. Traditional cybercrime portals force panicking victims through 11+ form fields, dropdowns, and manual UTR transcription.
+
+**Flashlock kills the dashboard entirely:**
+- **Calm Voice-First Sanctuary:** One tap launches a full-duplex **Gemini 4 Live** voice companion that speaks naturally in **Kolkata Bengali (বাংলা)**, **Hindi**, or **Indian English**.
+- **Continuous 1 FPS Screen Vision + Sub-Millisecond Bank Alert Capture:** Watches payment apps, SMS threads, and browser screens simultaneously, extracting 12-digit UTRs via multi-frame per-digit majority voting with NPCI `YDDD` Julian-date validation.
+- **Automatic Benign Spend Pruning:** Isolates high-value coercion transfers (`INR 84,500`, `INR 19,500`) while automatically excluding small everyday spends (Kolkata Metro, Swiggy, tea).
+- **Hands-Free Screen Control:** Opens apps (`open_app`), triggers emergency freeze (`execute_emergency_freeze`), launches the 11-field auto-filled portal without ever touching Chrome's URL bar, and physically taps `Next`, `Preview & Continue`, and `Confirm & Submit` (`click_on_screen` / `scroll_screen`).
+- **Police Evidence PDF & Live 1930 Nodal Desk:** Generates a ReportLab A4 evidence packet strictly under `5 MB` citing `BNS Sec 319(2)`, `BNS Sec 318(4)`, `IT Act Sec 66D`, and `RBI Circular DBR.No.Leg.BC.78`, and streams live `NEW_FREEZE_PACKET` events to the `/desk` nodal monitor.
+
+---
+
+## Product Demo & Screenshots
+
+### 1. OLED Sanctuary UI & Readiness Controls
+
+<table align="center">
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/01-sanctuary-home.png" alt="Flashlock OLED Sanctuary Home Screen" width="260" /><br/>
+      <strong>Sanctuary Home</strong><br/>
+      <sub>Pure OLED #000000 canvas, 5-cloud Pure Blue Silk Mist Orb, zero forms, single cobalt Tap to Talk CTA.</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/02-permissions-sheet.png" alt="Guardian Readiness Permissions Sheet" width="260" /><br/>
+      <strong>Guardian Readiness</strong><br/>
+      <sub>One-tap runtime permissions, overlay, notification listener, accessibility, and Android 14-16 restricted settings shortcut.</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/03-endpoints-sheet.png" alt="Endpoints and Case Controls Sheet" width="260" /><br/>
+      <strong>Endpoints &amp; Case Vault</strong><br/>
+      <sub>Configure backend/portal URLs, 1-tap latest screenshot OCR scan, open generated Police PDF, or wipe RAM session.</sub>
+    </td>
+  </tr>
+</table>
+
+### 2. Floating Blue Silk Orb & Morphing 5-Button Vector Dock (Over Live Payment Apps)
+
+Right after `MediaProjection` approval, Flashlock automatically minimizes to the Home Screen (`moveTaskToBack(true)`), leaving only the draggable `72dp` **Pure Blue Silk Mist Orb**. Tapping the orb spring-morphs it into the 5-button crisp Vector Drawable dock (auto-collapsing after `4.5s`). Once suspicious UTRs are captured, the Shield-Lock button illuminates cobalt.
+
+<table align="center">
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/04-floating-orb-flowpay.png" alt="Floating Blue Silk Orb over FlowPay" width="280" /><br/>
+      <strong>Collapsed Floating Blue Silk Orb</strong><br/>
+      <sub>Continuous 1 FPS screen vision + live translucent voice caption over FlowPay without blocking the screen.</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/05-expanded-dock-flowpay.png" alt="Expanded 5-Button Vector Dock over FlowPay" width="280" /><br/>
+      <strong>Expanded 5-Button Gemini-Live Dock</strong><br/>
+      <sub>Crisp white Android Vector Drawables (zero emojis), cobalt-lit Shield Freeze button, and 116x56dp Blue Silk Pill Orb.</sub>
+    </td>
+  </tr>
+</table>
+
+### 3. Instant 11-Field Portal Auto-Fill & Live 1930 Nodal Freeze Desk
+
+When the user says **"Freeze it"** (or **"এখনই ফ্রিজ করো"** / **"अभी फ्रीज करो"**), Flashlock dispatches `freeze_executed` in under `5 ms`, launches Chrome straight into the pre-filled portal with verified 12-digit UTRs (without touching Chrome's address bar), and streams the docket + `<5 MB` Police Evidence PDF to the live `/desk` nodal monitor.
+
+<p align="center">
+  <img src="docs/screenshots/06-cyber-portal-autofill.png" alt="Auto-filled National Cyber Crime Reporting Portal Replica" width="760" /><br/>
+  <strong>11-Field URL-Driven Auto-Fill on the Safe Simulation Portal</strong><br/>
+  <sub>All required fields, INR 1,04,000 disputed amount, verified 12-digit UTRs, suspect VPA, and formal RBI/BNS complaint locked in one shot.</sub>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/07-nodal-freeze-desk.png" alt="Flashlock 1930 Nodal Freeze Desk" width="760" /><br/>
+  <strong>Live 1930 Nodal Freeze Desk (<code>http://127.0.0.1:8000/desk</code>)</strong><br/>
+  <sub>Real-time WebSocket receiver for bank/police nodal officers with one-click Layer-1 Lien marking and Police Evidence PDF download.</sub>
+</p>
+
+---
+
+## System Architecture
+
+```mermaid
+flowchart LR
+    subgraph Android["Android Phone (com.zerogpu.flashlock)"]
+        UI["OLED Sanctuary + 5-Cloud Blue Silk Orb"]
+        AUD["AudioRecord 16kHz + Hardware AEC\nAudioTrack 24kHz Channel(512) Worker"]
+        VIS["MediaProjection 1 FPS Vision\n(Continuous across FlowPay, SMS, Chrome)"]
+        A11Y["AccessibilityService + NotificationListener\n(click_on_screen, scroll_screen, Chrome URL-bar Guard)"]
+    end
+
+    subgraph Backend["FastAPI Backend (:8000 via adb reverse)"]
+        WS["/ws/live/{sid}\nFull-Duplex Async Bridge"]
+        UTR["UTRConsensusTracker\nPer-Digit Majority Vote + NPCI YDDD"]
+        AI["ai_pipeline.py\nasyncio.to_thread(gemini-3.8-flash)"]
+        PDF["pdf_builder.py\nReportLab A4 Evidence PDF (<5 MB)"]
+        DESK["/desk & /ws/receiver\n1930 Nodal Freeze Feed"]
+    end
+
+    subgraph Cloud["Google AI + Simulation Portal"]
+        LIVE["Gemini 4 Live (v1beta)\nVoice: Kore | minimal thinking | proactive_video"]
+        PORTAL["Cyber Crime Portal Replica\nhttps://dummy-cybercrime.web.app"]
+    end
+
+    AUD <-->|"16kHz / 24kHz PCM Base64"| WS
+    VIS -->|"1 FPS JPEG Base64"| WS
+    A11Y -->|"Non-interrupting [LIVE SCREEN CONTEXT]"| WS
+    WS <-->|"Live API (v1beta) + 4 NON_BLOCKING Tools"| LIVE
+    WS -->|"Instant <5ms freeze_executed"| UI
+    WS -.->|"Background task"| AI
+    VIS --> UTR --> AI --> PDF --> DESK
+    UI -->|"URL 11-Field Auto-Fill"| PORTAL
+    A11Y -->|"Hands-Free Next / Submit Tap"| PORTAL
+```
+
+### Key Engineering Standards
+- **Zero Unicode Emojis Anywhere:** All UI icons use Material Icons (`Icons.Rounded.*`), custom Android Vector Drawables (`ic_dock_add`, `ic_dock_freeze`, `ic_dock_mic`, `ic_dock_mic_off`, `ic_dock_close`), and inline SVGs.
+- **Pure Blue Silk Mist Voice Orb Only:** 5 softly-feathered Lissajous-orbiting blue/cobalt/azure/periwinkle radial clouds clipped to a circle or horizontal capsule — never flashes red, green, or amber.
+- **Zero Audio Stall & Zero Echo Loops:** Dedicated `Channel<ByteArray>(512)` playback worker, `MODE_IN_COMMUNICATION` + `TYPE_BUILTIN_SPEAKER` + hardware `AcousticEchoCanceler` / `NoiseSuppressor`, exact non-drifting `isPlayingAudio + 180ms` tail echo gate, and bounded exponential-backoff WebSocket auto-reconnect.
+- **Android 14–16 Compliance:** Registers `MediaProjection.Callback` before `createVirtualDisplay`, uses `START_NOT_STICKY` with `MICROPHONE`-only foreground fallback, keeps continuous 1 FPS live vision across Chrome even after freezing, and strictly excludes Chrome `url_bar`/`omnibox`/`location_bar`/`search_box`/`toolbar` from Accessibility interaction.
+
+---
+
+## Repository Structure
 
 ```text
 flashlock/
-├── .gitignore                        # Strictly ignores .env, *firebase-adminsdk*.json, *.apk, build/, .venv/
-├── README.md                         # Setup guide + UI & Voice Agent Standards
+├── .gitignore                        # Ignores .env, *firebase-adminsdk*.json, *.apk, build/, .venv/
+├── README.md                         # Product showcase, screenshots, macOS & Windows setup guides
+├── docs/screenshots/                 # Live captured Android & Nodal Desk product screenshots
 ├── backend/                          # FastAPI + Gemini 4 Live (v1beta) + Gemini 3.8 Flash + ReportLab PDF
-│   ├── .env.example                  # Environment template (copy to local .env)
+│   ├── .env.example                  # Environment variable template (copy to local .env)
 │   ├── requirements.txt
-│   ├── main.py                       # REST + /ws/live/{session_id} + /ws/receiver
-│   ├── live_voice.py                 # Full-duplex Gemini 4 Live audio + 1 FPS vision + 4 NON_BLOCKING tools
-│   ├── ai_pipeline.py                # Non-blocking asyncio.to_thread vision & case analysis
-│   ├── utr_consensus.py              # Multi-frame per-digit majority voting + NPCI YDDD Julian check
-│   ├── pdf_builder.py                # Guaranteed <5 MB ReportLab Police Evidence PDF
-│   └── test_smoke.py                 # End-to-end backend smoke test
-├── android-app/                      # Core Native Android App (com.zerogpu.flashlock)
-│   └── app/src/main/                 # OLED Sanctuary UI, 5-cloud Pure Blue Silk Orb, Overlay Dock, A11y & Vision
-└── final-apks/                       # Local gitignored output folder (Flashlock.apk)
+│   ├── main.py                       # REST API + /ws/live/{session_id} + /ws/receiver + /desk UI
+│   ├── live_voice.py                 # Full-duplex Gemini 4 Live bridge + 4 NON_BLOCKING action tools
+│   ├── ai_pipeline.py                # Non-blocking asyncio.to_thread vision OCR & case analysis
+│   ├── utr_consensus.py              # Multi-frame per-digit majority voting + NPCI YDDD check
+│   ├── pdf_builder.py                # Guaranteed <5 MB ReportLab Police Evidence PDF builder
+│   └── test_smoke.py                 # End-to-end backend smoke test suite (18 assertions)
+└── android-app/                      # Native Kotlin + Jetpack Compose Android App (com.zerogpu.flashlock)
+    ├── build.gradle.kts              # AGP 8.5.2, Kotlin 2.0.21, Compose plugin 2.0.21
+    ├── settings.gradle.kts
+    ├── gradle.properties
+    └── app/src/main/
+        ├── AndroidManifest.xml
+        ├── res/                      # Adaptive shield-bolt icon, 5 white dock Vector Drawables, A11y config
+        └── java/com/zerogpu/flashlock/
+            ├── MainActivity.kt
+            ├── data/FlashlockStateStore.kt
+            ├── network/FlashlockApiClient.kt
+            ├── network/LiveVoiceClient.kt
+            └── service/
+                ├── FlashlockOverlayService.kt
+                ├── FlashlockNotificationListener.kt
+                ├── FlashlockAccessibilityService.kt
+                └── ScreenCaptureManager.kt
 ```
 
 ---
 
-## 2. Mandatory Zero-Emoji & Real-Time Voice Agent Standards
+## Setup Guide A — macOS (`zsh` — Apple Silicon & Intel)
 
-1. **Zero Unicode Emojis Anywhere:**
-   - Never use Unicode emojis as UI icons in Android XML, Kotlin/Compose, notifications, or HTML.
-   - Use Android Vector Drawables (`ic_dock_add.xml`, `ic_dock_freeze.xml`, `ic_dock_mic.xml`, `ic_dock_mic_off.xml`, `ic_dock_close.xml`), Material Icons (`Icons.Rounded.*`), and inline `<svg>` vector paths only.
-2. **Pure Blue Silk Mist Voice Orb Only:**
-   - 5 softly-feathered Lissajous-orbiting blue/cobalt/azure/periwinkle radial clouds (`#CC5B6CFF`, `#CC4DB8FF`, `#B82553FA`, `#99A6E1FF`, `#66E0F4FF`) inside a clipped circle or capsule with a soft outer periwinkle bloom (`#664F8BFF`). Never flash red, green, or amber.
-3. **Zero Tape-Recorder / Zero Audio Stall:**
-   - Uses `gemini-4-live` (`v1beta`), `Kore` voice, `thinking_level="minimal"`, `proactivity=ProactivityConfig(proactive_video=True)`, `while True:` multi-turn receive loop, non-interrupting `send_client_content(..., turn_complete=False)` for background screen updates, `await asyncio.to_thread(...)` for all sync SDK/Pillow work, `<5 ms` `freeze_executed` dispatch, and an English/Bengali/Hindi verbal-freeze safety net.
-4. **Android 14-16 Native Rigor:**
-   - Registers `MediaProjection.Callback` BEFORE `createVirtualDisplay`; uses `START_NOT_STICKY` + `MICROPHONE`-only fallback; streams continuous **1 FPS live vision** across all apps including Chrome; routes audio via `MODE_IN_COMMUNICATION` + `TYPE_BUILTIN_SPEAKER` + hardware AEC + exact `isPlayingAudio + 180ms` tail echo gate + `Channel<ByteArray>(512)` dedicated playback worker.
-5. **Autonomous Control & Chrome URL-Bar Guard:**
-   - Implements `execute_emergency_freeze`, `open_app`, `click_on_screen`, and `scroll_screen` (`NON_BLOCKING`). Explicitly excludes `url_bar`, `omnibox`, `location_bar`, `search_box`, and `toolbar` from Accessibility interaction.
+### Prerequisites
+- **macOS 13+** with `git`, **Python 3.11 or 3.12** (`brew install python@3.12`)
+- **Android Studio** (provides Android SDK `34`, `platform-tools`/`adb`, and bundled JDK 17)
+- A **Google AI Studio API key** with access to `gemini-4-live` and `gemini-3.8-flash`
+- An Android phone (Android 8.0–16) with **USB Debugging** enabled, connected via a data USB-C cable
 
----
-
-## 3. Quick Start on macOS (`zsh`)
-
-### Step 1 — Start FastAPI + Gemini 4 Live Backend
+### 1. Clone & Start the FastAPI + Gemini 4 Live Backend
 ```bash
-cd backend
+git clone https://github.com/cyberzapp/flashlock.git
+cd flashlock/backend
+
 python3 -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip
 pip install -r requirements.txt
 
-# Configure local backend/.env (gitignored - never commit!)
+# Configure your local API key (never committed to git)
 cp .env.example .env
-# Edit backend/.env and paste your real GEMINI_API_KEY
+nano .env   # Set GEMINI_API_KEY=<your_google_ai_studio_key>
 
+# Run the 18-point backend smoke test
 python test_smoke.py
+
+# Start the live server on port 8000
 ./.venv/bin/python -m uvicorn main:app --host 0.0.0.0 --port 8000
 ```
+Verify in a second terminal:
+```bash
+curl -s http://127.0.0.1:8000/api/health
+# Expected: {"status":"ok","gemini_configured":true,...}
+```
+Open the live 1930 Nodal Freeze Desk in your browser: **`http://127.0.0.1:8000/desk`**
 
-### Step 2 — Build & Install `Flashlock.apk` via USB (`adb`)
+### 2. Install `Flashlock.apk` (Fast Path via GitHub Release OR Build via Gradle / Android Studio)
+
+**Option 1 — Fast Install from GitHub Releases:**
+```bash
+export ANDROID_HOME="$HOME/Library/Android/sdk"
+export PATH="$ANDROID_HOME/platform-tools:$PATH"
+
+curl -L -o Flashlock.apk https://github.com/cyberzapp/flashlock/releases/download/v1.0.0/Flashlock.apk
+adb devices
+adb reverse tcp:8000 tcp:8000
+adb install -r Flashlock.apk
+```
+
+**Option 2 — Build from Source on macOS CLI:**
 ```bash
 export ANDROID_HOME="$HOME/Library/Android/sdk"
 export PATH="$ANDROID_HOME/platform-tools:$PATH"
 if [ -d "/Applications/Android Studio.app/Contents/jbr/Contents/Home" ]; then
   export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
+else
+  export JAVA_HOME="$(brew --prefix openjdk@17)/libexec/openjdk.jdk/Contents/Home"
 fi
 
 cd android-app
 echo "sdk.dir=$ANDROID_HOME" > local.properties
 chmod +x gradlew
 ./gradlew assembleDebug
+
 mkdir -p ../final-apks
 cp app/build/outputs/apk/debug/app-debug.apk ../final-apks/Flashlock.apk
 
-# Bridge phone 127.0.0.1:8000 -> Mac :8000 over USB and install
 adb devices
 adb reverse tcp:8000 tcp:8000
 adb install -r ../final-apks/Flashlock.apk
 ```
-*(Note: If switching machines produces `INSTALL_FAILED_UPDATE_INCOMPATIBLE` due to a different `~/.android/debug.keystore`, run `adb uninstall com.zerogpu.flashlock && adb install ../final-apks/Flashlock.apk` once.)*
+
+**Option 3 — Run Directly from Android Studio (macOS):**
+1. Open **Android Studio** -> **Open** -> select `flashlock/android-app`.
+2. Wait for Gradle Sync (Gradle `8.10.2`, JDK `17` JBR).
+3. Select your connected USB phone (or a Pixel AVD) in the top device picker and click **Run (`^R`)**.
+4. In Terminal, run `adb reverse tcp:8000 tcp:8000` so the phone's `127.0.0.1:8000` bridges to your Mac backend.
+
+*(Optional Projector Mirroring on macOS: `brew install scrcpy && scrcpy --stay-awake --window-title "Flashlock Live"`)*
+
+---
+
+## Setup Guide B — Windows (`PowerShell` — Windows 10 / 11)
+
+### Prerequisites
+- **Git for Windows**, **Python 3.11 or 3.12** (`winget install Python.Python.3.12`)
+- **Android Studio** (provides Android SDK `34` at `%LOCALAPPDATA%\Android\Sdk`, `adb.exe`, and bundled JDK 17)
+- Phone OEM USB driver (if `adb devices` doesn't immediately list your device) and **USB Debugging** enabled on the phone
+
+### 1. Clone & Start the FastAPI + Gemini 4 Live Backend
+```powershell
+git clone https://github.com/cyberzapp/flashlock.git
+cd flashlock\backend
+
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+
+# Configure your local API key (never committed to git)
+Copy-Item .env.example .env
+notepad .env   # Set GEMINI_API_KEY=<your_google_ai_studio_key>
+
+# Run the 18-point backend smoke test
+python test_smoke.py
+
+# Start the live server on port 8000
+.\.venv\Scripts\python.exe -m uvicorn main:app --host 0.0.0.0 --port 8000
+```
+Verify in a second PowerShell window:
+```powershell
+Invoke-RestMethod http://127.0.0.1:8000/api/health
+```
+Open the live 1930 Nodal Freeze Desk in your browser: **`http://127.0.0.1:8000/desk`**
+
+### 2. Install `Flashlock.apk` (Fast Path via GitHub Release OR Build via Gradle / Android Studio)
+
+**Option 1 — Fast Install from GitHub Releases:**
+```powershell
+$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
+$env:Path = "$env:ANDROID_HOME\platform-tools;$env:Path"
+
+Invoke-WebRequest -Uri "https://github.com/cyberzapp/flashlock/releases/download/v1.0.0/Flashlock.apk" -OutFile "Flashlock.apk"
+adb devices
+adb reverse tcp:8000 tcp:8000
+adb install -r Flashlock.apk
+```
+
+**Option 2 — Build from Source on Windows PowerShell:**
+```powershell
+$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
+$env:Path = "$env:ANDROID_HOME\platform-tools;$env:Path"
+if (Test-Path "C:\Program Files\Android\Android Studio\jbr") {
+    $env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+}
+
+cd android-app
+$sdkEscaped = $env:ANDROID_HOME.Replace("\", "\\")
+Set-Content -Path local.properties -Value "sdk.dir=$sdkEscaped"
+.\gradlew.bat assembleDebug
+
+New-Item -ItemType Directory -Force -Path ..\final-apks | Out-Null
+Copy-Item app\build\outputs\apk\debug\app-debug.apk ..\final-apks\Flashlock.apk
+
+adb devices
+adb reverse tcp:8000 tcp:8000
+adb install -r ..\final-apks\Flashlock.apk
+```
+
+**Option 3 — Run Directly from Android Studio (Windows):**
+1. Open **Android Studio** -> **Open** -> select `flashlock\android-app`.
+2. Let Gradle Sync finish using the bundled JDK 17 JBR.
+3. Choose your connected USB phone (or Pixel AVD) and click **Run (`Shift+F10`)**.
+4. In PowerShell, run `adb reverse tcp:8000 tcp:8000`.
+
+> **Cross-OS Debug Keystore Tip:** If switching between a Windows laptop and a Mac produces `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, run `adb uninstall com.zerogpu.flashlock` once before `adb install Flashlock.apk`. On Android 14–16, grant Accessibility and Notification Access via **Settings -> Apps -> Flashlock -> (top-right menu) -> Allow restricted settings**.
+
+---
+
+## 2-Minute Live Demo Flow
+
+1. **Pre-Stage Check:** Ensure `uvicorn` is running (`gemini_configured: true`), `adb reverse tcp:8000 tcp:8000` is active, speaker volume is `100%`, and Flashlock shows **`Ready`** in the top-right shield pill.
+2. **Launch Guardian:** Tap **`Tap to Talk`** -> tap **`Start now`** on Android's screen-cast dialog. Flashlock drops to the Home Screen automatically, leaving only the floating **Blue Silk Orb**, and greets you calmly on speakerphone within `<1s`.
+3. **Speak Naturally (Bengali / Hindi / English):** Open your UPI app (or say *"Open FlowPay"*) and ask:
+   > *"আমার FlowPay থেকে ₹84,500 টাকা কেটে নিয়েছে, কী করব?"*
+4. **Instant Emergency Freeze:** Say *"এখনই ফ্রিজ করো"* or *"Freeze it now!"*. Within `<1s`, Flashlock fires `execute_emergency_freeze`, launches Chrome to the 11-field auto-filled Cyber Crime Portal Replica (never touching the URL bar), and streams the docket + Police PDF to `http://127.0.0.1:8000/desk`.
+5. **Hands-Free Submission:** Say *"Click Next"* -> *"Click Preview and Continue"* -> *"Click Confirm and Submit"* -> Flashlock reads back the generated `NCRP-WB-2026-XXXXXX` acknowledgement docket aloud.
+
+---
+
+## Development Scopes & Production Roadmap
+
+### Delivered in `v1.0.0`
+- Full-duplex **Gemini 4 Live (`v1beta`)** audio + continuous 1 FPS screen vision + 4 `NON_BLOCKING` physical-control tools.
+- Multi-frame per-digit **UTR consensus** with NPCI `YDDD` Julian-date validation and benign spend auto-pruning.
+- Resilient **WebSocket exponential-backoff auto-reconnect** for mobile hotspot stability.
+- One-tap **in-app Police Evidence PDF viewer** (`<5 MB` ReportLab A4) and live SSR + WebSocket **`/desk` 1930 Nodal Freeze Receiver**.
+- Strict **Chrome URL-Bar Guard** and **zero-emoji** native Android Vector Drawable design system.
+
+### Next-Phase Scopes
+1. **Direct I4C CFCFRMS & NPCI UDIR API Integration:** Replace the safe simulation portal endpoint with authenticated bank/NPCI Layer-1 lien webhooks under RBI regulatory sandbox approval.
+2. **On-Device Offline Emergency Fallback:** Package quantized on-device UTR OCR + local Hindi/Bengali TTS fallback so Flashlock still isolates UTRs and dials `1930` when cellular data drops completely.
+3. **Play Integrity & Hardware Keystore Attestation:** Cryptographically sign captured screen evidence frames + timestamps with Android Keystore (`StrongBox`) for Section 63 BSA (formerly Section 65B) courtroom admissibility.
+4. **Regional Language Expansion:** Add Tamil, Telugu, Marathi, Gujarati, Kannada, and Odia verbal-freeze safety nets alongside Bengali, Hindi, and English.
+5. **Cloud Backend Deployment (`wss://`):** Deploy the FastAPI bridge to Cloud Run with TLS WebSockets so victims never need a USB cable or local laptop.
