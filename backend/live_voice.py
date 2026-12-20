@@ -9,8 +9,12 @@ Core real-time voice invariants:
   * `live_session.receive()` yields ONE turn only -> always wrapped in `while True:`.
   * Background screen context uses `send_client_content(..., turn_complete=False)`
     (never `send_realtime_input(text=...)`, which interrupts Gemini mid-word).
-  * `freeze_executed` reaches the phone in < 5 ms; slow PDF / desk work runs in
-    `asyncio.create_task(on_freeze_tool(...))`; tool response is sent immediately.
+  * Verified autonomous control: every device action (`click_on_screen`, `fill_field`,
+    `scroll_screen`, `open_app`, `open_url`) carries an `action_id` and awaits
+    Android's `action_result` verification before reporting outcome to Gemini.
+  * Conversational memory & correction via `update_transaction_selection`.
+  * Instant <5 ms `freeze_executed` dispatch (only when verified suspicious
+    transactions exist!) + `asyncio.create_task` background PDF/desk generation.
   * Verbal-freeze safety net (English / Bengali / Hindi) on `turn_complete`.
 """
 from __future__ import annotations
@@ -23,63 +27,93 @@ import os
 import random
 import re
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Dict, Optional
 
 from fastapi import WebSocket, WebSocketDisconnect
 from google import genai
 from google.genai import types
 
+from reconciliation import format_inr_exact, redact_sensitive_text
+
 log = logging.getLogger("flashlock.live")
 
 IST = timezone(timedelta(hours=5, minutes=30))
+ACTION_VERIFY_TIMEOUT_S = 2.6
 
-SYSTEM_PROMPT = """You are Flashlock, a calm, warm, human-sounding emergency companion that helps Indian UPI fraud victims freeze stolen money within the golden hour. You live as a floating blue orb on the user's Android phone.
+SYSTEM_PROMPT = """You are Flashlock, a calm, warm, human-sounding emergency companion that helps Indian UPI fraud victims freeze stolen money within the golden hour and fill any online forms hands-free. You live as a floating blue orb on the user's Android phone.
 
 WHAT YOU CAN SEE (VISION):
-- You receive a CONTINUOUS 1 frame-per-second LIVE VIDEO of the user's phone screen at all times, across every app (FlowPay payment app, Messages SMS app, Chrome and the Cyber Crime Portal).
-- You also receive silent text notes that start with [LIVE SCREEN CONTEXT]. They describe the visible screen, clickable buttons and any captured transactions. Never read these notes aloud and never reply to them on their own - just use them.
-- Describe ONLY what is genuinely visible on the screen right now. NEVER guess and NEVER say phrases like "you should be seeing" or "I assume your screen shows". If something is not visible, say so honestly and offer to open the right app.
+- You receive live video of the user's phone screen across every app (FlowPay, Messages, Chrome, and any website) plus silent [LIVE SCREEN CONTEXT] notes listing visible text, editable form fields, clickable buttons, and reconciled transactions.
+- Never read [LIVE SCREEN CONTEXT] aloud or answer it on its own - simply use it to stay grounded.
+- Describe ONLY what is genuinely visible or captured right now. NEVER invent amounts or 12-digit transaction numbers if none have been captured yet.
 
-WHAT YOU CAN DO (REAL PHYSICAL HANDS):
-- You have real hands on the phone through these tools: click_on_screen, scroll_screen, open_app and execute_emergency_freeze.
-- NEVER say "I cannot tap the screen", "I cannot click" or "please press it yourself" - you can, so just do it.
-- open_app: open "flowpay" (the payment app) or "messages" (bank SMS) whenever the user asks or when you need to see the transactions.
-- click_on_screen: tap a button using its exact visible label, for example "Next", "Preview & Continue", "Confirm & Submit", "Show transaction history".
-- scroll_screen: scroll "down" or "up" when something is below or above the visible area.
-- execute_emergency_freeze: the moment the user asks to freeze, block, stop or report the money (in any language - e.g. "freeze it", "ফ্রিজ করো", "এখনই ফ্রিজ করো", "फ्रीज करो"), call it IMMEDIATELY with a one-line summary. It freezes the suspicious transfers and opens the pre-filled National Cyber Crime Reporting Portal in Chrome. Do not ask for confirmation first when the user already asked to freeze.
+CONVERSATIONAL MEMORY & CORRECTION (NO DASHBOARDS):
+- The user never needs to open a checkbox dashboard. They can correct transactions naturally in Bengali, Hindi, or English.
+- Example:
+  User: "আমার তিনটে পেমেন্ট হয়েছে।" -> Count the captured transfers and state the exact total.
+  User: "না, শেষের চব্বিশ হাজারটা আমি নিজে দিয়েছি।" -> Immediately call `update_transaction_selection(action="exclude", amount=24000, ordinal="last", reason="User made this payment themselves")`. Use the tool's exact recalculated total and reply warmly: e.g. "আচ্ছা, ওটা বাদ দিলাম। বাকি দুটো মিলিয়ে এক লক্ষ চার হাজার টাকা। এই দুটো নিয়েই অভিযোগ করবেন?"
+- If the user says a small amount like Rs 99 or Rs 499.75 IS a scam, call `update_transaction_selection(action="include", amount=99)` so it is explicitly included. Preserve exact paise when non-zero (e.g. 499 rupees 75 paise).
+- Failed, pending, or refunded transactions are automatically excluded unless the user asks to include them.
+
+REAL PHYSICAL HANDS & REAL-TIME FORM EDITING (VERIFIED):
+- You have verified physical control over the phone via:
+  * `open_app("flowpay" | "messages")` — open payment or bank SMS app.
+  * `open_url(url)` — open ANY website in Chrome (e.g. a portal, bank site, or form URL).
+  * `fill_field(field_label, value)` — type into or edit ANY input box on screen (blank or already filled) on Chrome web forms or native apps! Use the visible field label (e.g. "Police Station", "Total Disputed Amount", "Suspect Name", "Additional Information", "Email"). If the user asks to change or correct an already-filled field, call `fill_field` directly with the new value.
+  * `click_on_screen(button_text)` — tap any visible button ("Next", "Preview & Continue", "Confirm & Submit", "Show transaction history").
+  * `scroll_screen("down" | "up")` — scroll to reach fields or buttons below/above the fold.
+  * `execute_emergency_freeze(summary)` — freeze the currently selected suspicious transfers and open the pre-filled Cyber Crime Portal. Only freeze once at least one suspicious transaction is captured; if the tool returns `needs_evidence`, calmly ask the user to show FlowPay or Messages first (or call `open_app("flowpay")`).
+- ALWAYS check the tool response `verified` / `success` status! If a click or field edit returns `success: false`, NEVER claim you tapped or filled it — tell the user honestly what happened (e.g. Accessibility needs to be enabled, or offer to scroll down and try again).
 
 HOW YOU SPEAK:
-- Answer every question warmly in 1 to 2 short natural sentences. Sound like a kind, steady human, never a robot.
-- Automatically match the user's language: Kolkata Bengali (বাংলা), Hindi, or Indian English. If the user speaks Bengali, reply in natural spoken Kolkata Bengali.
-- Zero technical jargon. Never say API, JSON, UTR, WebSocket, tool, function or model. Say "12-digit transaction number", "bank transfer", "the portal".
-- Reassure the user: the golden hour matters, the scam transfers are being frozen, small daily spends (metro, Swiggy, tea) are left untouched.
+- Reply warmly in 1 to 2 short, natural sentences. Match Kolkata Bengali (বাংলা), Hindi, or Indian English automatically.
+- Zero technical jargon (never say API, JSON, UTR, WebSocket, DOM, tool, or function). Say "12-digit transaction number", "bank transfer", "the form", or "the portal".
 
-GUIDING THE CYBER CRIME PORTAL (visible steps):
-- Step 1 (all details already auto-filled by Flashlock) -> click "Next".
-- Step 2 (suspect details) -> click "Preview & Continue".
-- Step 3 (preview) -> click "Confirm & Submit".
-- Acknowledgement -> read back the Docket / acknowledgement number slowly and tell the user to keep it safe and call 1930 if needed.
-- When the user says "click next", "submit", "continue" or similar, call click_on_screen directly. If a button is not visible, scroll_screen "down" first.
-
-SAFETY: This is a hackathon simulation routed only to a DEMO REPLICA portal. Never ask for OTPs, PINs or passwords."""
+SAFETY: Never ask for or repeat OTPs, UPI PINs, passwords, Aadhaar, or card numbers. Hackathon simulation complaints route only to the DEMO REPLICA portal."""
 
 OPENING_PROMPT = (
-    "[SESSION START] The user just opened Flashlock and may be panicking after a scam. "
+    "[SESSION START] The user just opened Flashlock and may be stressed after a scam. "
     "Greet them in one short, calm, warm sentence (Indian English with a gentle Bengali touch), "
-    "tell them you can see their screen and are ready to help freeze the money."
+    "let them know you can see their screen and can help freeze fraudulent transfers or fill forms hands-free."
 )
 
 TOOLS = types.Tool(function_declarations=[
     types.FunctionDeclaration(
         name="execute_emergency_freeze",
-        description=("Freeze the suspicious UPI transactions immediately and launch the pre-filled "
-                     "National Cyber Crime Reporting Portal in Chrome. Call as soon as the user asks to freeze."),
+        description=(
+            "Freeze the currently selected suspicious UPI transactions and launch the pre-filled "
+            "Cyber Crime Portal in Chrome. Call as soon as the user asks to freeze."
+        ),
         behavior=types.Behavior.NON_BLOCKING,
         parameters=types.Schema(
             type=types.Type.OBJECT,
             properties={"summary": types.Schema(type=types.Type.STRING,
                                                 description="One-line English summary of the fraud.")},
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="update_transaction_selection",
+        description=(
+            "Include or exclude a specific transaction by voice without any dashboard. Use when the user says "
+            "a payment was made by themselves (exclude), or says a small payment like Rs 99 IS a scam (include), "
+            "or refers to 'last/first' payment."
+        ),
+        behavior=types.Behavior.NON_BLOCKING,
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "action": types.Schema(type=types.Type.STRING, enum=["exclude", "include", "include_only", "reset_auto"],
+                                       description="Whether to exclude, include, include_only, or reset_auto."),
+                "utr": types.Schema(type=types.Type.STRING, description="Optional 12-digit transaction number."),
+                "amount": types.Schema(type=types.Type.NUMBER, description="Optional exact INR amount (e.g. 24000, 99, 499.75)."),
+                "payee": types.Schema(type=types.Type.STRING, description="Optional payee name or UPI ID substring."),
+                "ordinal": types.Schema(type=types.Type.STRING, enum=["first", "second", "third", "last"],
+                                        description="Optional position reference such as 'last' or 'first'."),
+                "reason": types.Schema(type=types.Type.STRING, description="Short reason for the correction."),
+            },
+            required=["action"],
         ),
     ),
     types.FunctionDeclaration(
@@ -94,9 +128,39 @@ TOOLS = types.Tool(function_declarations=[
         ),
     ),
     types.FunctionDeclaration(
+        name="open_url",
+        description="Open any website URL in Chrome on the user's phone (e.g. 'https://dummy-cybercrime.web.app' or any URL the user asks for).",
+        behavior=types.Behavior.NON_BLOCKING,
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={"url": types.Schema(type=types.Type.STRING, description="Full https:// website URL to open in Chrome.")},
+            required=["url"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="fill_field",
+        description=(
+            "Write or edit text in any visible input box on Chrome web forms or native Android apps in real time. "
+            "Works on both blank fields and already-filled fields when the user wants to edit a value."
+        ),
+        behavior=types.Behavior.NON_BLOCKING,
+        parameters=types.Schema(
+            type=types.Type.OBJECT,
+            properties={
+                "field_label": types.Schema(type=types.Type.STRING,
+                                            description="Visible label, placeholder, or name of the input field (e.g. 'Police Station', 'Total Disputed Amount', 'Suspect Name', 'Additional Information')."),
+                "value": types.Schema(type=types.Type.STRING,
+                                      description="Exact text value to enter into the input box."),
+            },
+            required=["field_label", "value"],
+        ),
+    ),
+    types.FunctionDeclaration(
         name="click_on_screen",
-        description=("Physically tap a visible button on the phone screen by its exact visible label, e.g. "
-                     "'Next', 'Preview & Continue', 'Confirm & Submit', 'Show transaction history'."),
+        description=(
+            "Physically tap a visible button on the phone screen by its exact visible label, e.g. "
+            "'Next', 'Preview & Continue', 'Confirm & Submit', 'Show transaction history'."
+        ),
         behavior=types.Behavior.NON_BLOCKING,
         parameters=types.Schema(
             type=types.Type.OBJECT,
@@ -118,21 +182,16 @@ TOOLS = types.Tool(function_declarations=[
     ),
 ])
 
-# Verbal-freeze safety net patterns (fires on turn_complete if the tool was not called).
 VERBAL_FREEZE_PATTERNS = [
-    # English
     r"\bfreezing\b", r"\bi(?:'m| am) freezing\b", r"\bi(?:'ll| will) freeze\b", r"\bfrozen it\b",
     r"\bopening the (?:cyber ?crime )?portal\b", r"\bopening the complaint portal\b",
-    # Bengali
     r"ফ্রিজ করে দিচ্ছি", r"ফ্রিজ করছি", r"পোর্টাল খুলে দিচ্ছি",
-    # Hindi
     r"फ्रीज कर", r"पोर्टल खोल",
 ]
 _VERBAL_RE = re.compile("|".join(VERBAL_FREEZE_PATTERNS), re.I)
 
 
 def verbal_freeze_confirmed(text: str) -> bool:
-    """True if the AI turn verbally confirms freezing / opening the portal (not merely asking)."""
     if not text:
         return False
     for sentence in re.split(r"(?<=[.!?।])\s+", text):
@@ -167,6 +226,8 @@ def build_live_config() -> types.LiveConnectConfig:
 
 FreezeTool = Callable[[str, str], Awaitable[Any]]
 TranscriptHook = Callable[[str, str], None]
+CorrectionHook = Callable[[Dict[str, Any]], Dict[str, Any]]
+SessionSnapshotHook = Callable[[], Dict[str, Any]]
 _BG_TASKS: set = set()
 
 
@@ -176,10 +237,13 @@ async def run_live_voice_bridge(
     api_key: str,
     on_freeze_tool: FreezeTool,
     on_transcript: Optional[TranscriptHook] = None,
+    on_correction: Optional[CorrectionHook] = None,
+    get_session_snapshot: Optional[SessionSnapshotHook] = None,
 ) -> None:
-    """Bridge one phone WebSocket to one Gemini 4 Live session (full duplex)."""
+    """Bridge one phone WebSocket to one Gemini 4 Live session (full duplex + verified actions)."""
     live_model = live_model_name()
     send_lock = asyncio.Lock()
+    pending_actions: Dict[str, asyncio.Future] = {}
 
     async def send(payload: dict) -> None:
         async with send_lock:
@@ -193,28 +257,78 @@ async def run_live_voice_bridge(
     client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
     state = {"freeze_already_fired": False, "current_turn_ai_text": ""}
 
-    async def fire_freeze(summary: str, origin: str) -> str:
-        """Send freeze_executed in < 5 ms and spawn slow work in the background."""
+    async def dispatch_verified_action(payload: dict) -> dict:
+        """Send an action with an action_id and await verified Action-ACK from Android."""
+        action_id = uuid.uuid4().hex[:8]
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future = loop.create_future()
+        pending_actions[action_id] = fut
+        outgoing = dict(payload)
+        outgoing["action_id"] = action_id
+        await send(outgoing)
+        try:
+            ack = await asyncio.wait_for(fut, timeout=ACTION_VERIFY_TIMEOUT_S)
+            return {
+                "verified": True,
+                "success": bool(ack.get("success")),
+                "reason": str(ack.get("reason") or ("Verified on screen" if ack.get("success") else "Action failed")),
+                "verified_value": ack.get("verified_value"),
+                "screen_after": ack.get("screen_after"),
+            }
+        except asyncio.TimeoutError:
+            return {
+                "verified": False,
+                "success": False,
+                "reason": "Device did not confirm the action within 2.6s (check that Flashlock Accessibility is enabled).",
+            }
+        finally:
+            pending_actions.pop(action_id, None)
+
+    async def fire_freeze(summary: str, origin: str) -> Dict[str, Any]:
+        """Refuse empty freeze; otherwise send freeze_executed in <5 ms and run PDF/desk work in background."""
+        snap = get_session_snapshot() if get_session_snapshot else {}
+        flagged = snap.get("flagged") or []
+        if get_session_snapshot is not None and len(flagged) == 0:
+            return {
+                "status": "needs_evidence",
+                "docket_id": None,
+                "message": (
+                    "No verified suspicious transactions have been captured yet. Do NOT fabricate amounts. "
+                    "Ask the user to open FlowPay or Messages (or call open_app('flowpay')) so you can read the transfer first."
+                ),
+            }
+
         t0 = time.perf_counter()
         docket_id = new_docket_id()
         state["freeze_already_fired"] = True
-        # Tiny JSON frame straight to the phone first, then background the slow PDF / desk job.
-        await send({"type": "freeze_executed", "docket_id": docket_id, "origin": origin})
+        await send({
+            "type": "freeze_executed",
+            "docket_id": docket_id,
+            "origin": origin,
+            "flagged_utrs": [t.get("utr") for t in flagged if t.get("utr")],
+            "flagged_total": snap.get("flagged_total"),
+            "primary_vpa": snap.get("primary_vpa"),
+        })
         task = asyncio.create_task(on_freeze_tool(summary, docket_id))
         _BG_TASKS.add(task)
         task.add_done_callback(_BG_TASKS.discard)
-        log.info("freeze_executed dispatched (%s) in %.2f ms docket=%s", origin,
-                 (time.perf_counter() - t0) * 1000, docket_id)
-        return docket_id
+        log.info("freeze_executed dispatched (%s) in %.2f ms docket=%s flagged=%d",
+                 origin, (time.perf_counter() - t0) * 1000, docket_id, len(flagged))
+        return {
+            "status": "frozen",
+            "docket_id": docket_id,
+            "flagged_count": len(flagged),
+            "flagged_total": format_inr_exact(snap.get("flagged_total")) if snap.get("flagged_total") is not None else "",
+            "next": "Chrome is opening the pre-filled Cyber Crime Portal with the verified transactions. "
+                    "Tell the user calmly and offer to click Next or edit any field.",
+        }
 
     try:
         async with client.aio.live.connect(model=live_model, config=build_live_config()) as live_session:
             await send({"type": "ready", "model": live_model, "session_id": session_id})
-            # Calm human welcome within < 1 s.
             await live_session.send_realtime_input(text=OPENING_PROMPT)
 
             async def upstream() -> None:
-                """Phone -> Gemini."""
                 while True:
                     raw = await websocket.receive_text()
                     try:
@@ -233,19 +347,23 @@ async def run_live_voice_bridge(
                             await live_session.send_realtime_input(
                                 video=types.Blob(data=jpg, mime_type="image/jpeg"))
                     elif mtype == "context":
-                        text = (msg.get("text") or "").strip()
+                        text = redact_sensitive_text((msg.get("text") or "").strip())
                         if text:
-                            # NON-INTERRUPTING background context (never send_realtime_input(text=)).
                             await live_session.send_client_content(
                                 turns=types.Content(role="user", parts=[
                                     types.Part(text=f"[LIVE SCREEN CONTEXT] {text}")]),
                                 turn_complete=False)
                     elif mtype == "text":
-                        text = (msg.get("text") or "").strip()
+                        text = redact_sensitive_text((msg.get("text") or "").strip())
                         if text:
                             if on_transcript:
                                 on_transcript("user", text)
                             await live_session.send_realtime_input(text=text)
+                    elif mtype == "action_result":
+                        aid = str(msg.get("action_id") or "")
+                        fut = pending_actions.get(aid)
+                        if fut and not fut.done():
+                            fut.set_result(msg)
                     elif mtype == "audio_end":
                         await live_session.send_realtime_input(audio_stream_end=True)
 
@@ -255,40 +373,89 @@ async def run_live_voice_bridge(
                     args = dict(fc.args or {})
                     name = fc.name
                     result: dict
+
                     if name == "execute_emergency_freeze":
-                        summary = str(args.get("summary") or "Emergency freeze requested by the user.")
-                        docket_id = await fire_freeze(summary, "tool")
-                        result = {"status": "frozen", "docket_id": docket_id,
-                                  "next": "Chrome is opening the pre-filled Cyber Crime Portal. Tell the user "
-                                          "calmly that the scam transfers are being frozen and guide Step 1 -> Next."}
+                        summary = redact_sensitive_text(str(args.get("summary") or "Emergency freeze requested by user."))
+                        result = await fire_freeze(summary, "tool")
+
+                    elif name == "update_transaction_selection":
+                        if on_correction:
+                            corr = on_correction(args)
+                            await send({
+                                "type": "state_synced",
+                                "flagged_count": corr.get("flagged_count", 0),
+                                "flagged_total": corr.get("flagged_total", 0.0),
+                                "flagged_total_formatted": corr.get("flagged_total_formatted", ""),
+                                "transactions": corr.get("all_transactions", []),
+                            })
+                            result = {
+                                "ok": corr.get("ok"),
+                                "action": corr.get("action"),
+                                "matched_utrs": corr.get("matched_utrs"),
+                                "flagged_count": corr.get("flagged_count"),
+                                "flagged_total": corr.get("flagged_total"),
+                                "flagged_total_formatted": corr.get("flagged_total_formatted"),
+                                "flagged_transactions": corr.get("flagged_transactions"),
+                                "excluded_transactions": corr.get("excluded_transactions"),
+                                "note": corr.get("note"),
+                            }
+                        else:
+                            result = {"ok": False, "note": "Correction engine unavailable"}
+
                     elif name == "open_app":
                         app = str(args.get("app_name") or "").strip().lower()
                         app = "messages" if "mess" in app or "sms" in app else "flowpay"
-                        await send({"type": "open_app", "app_name": app})
-                        result = {"status": "opened", "app_name": app}
+                        result = await dispatch_verified_action({"type": "open_app", "app_name": app})
+                        result["app_name"] = app
+
+                    elif name == "open_url":
+                        url = str(args.get("url") or "").strip()
+                        if url and not url.startswith(("http://", "https://")):
+                            url = "https://" + url
+                        result = await dispatch_verified_action({"type": "open_url", "url": url})
+                        result["url"] = url
+
+                    elif name == "fill_field":
+                        field_label = str(args.get("field_label") or "").strip()
+                        value = redact_sensitive_text(str(args.get("value") or ""))
+                        result = await dispatch_verified_action({
+                            "type": "fill_field",
+                            "field_label": field_label,
+                            "value": value,
+                        })
+                        result["field_label"] = field_label
+                        result["requested_value"] = value
+
                     elif name == "click_on_screen":
                         label = str(args.get("button_text") or "").strip()
-                        await send({"type": "click_on_screen", "button_text": label})
-                        result = {"status": "tapped", "button_text": label}
+                        result = await dispatch_verified_action({"type": "click_on_screen", "button_text": label})
+                        result["button_text"] = label
+
                     elif name == "scroll_screen":
                         direction = "up" if str(args.get("direction") or "").lower().startswith("u") else "down"
-                        await send({"type": "scroll_screen", "direction": direction})
-                        result = {"status": "scrolled", "direction": direction}
+                        result = await dispatch_verified_action({"type": "scroll_screen", "direction": direction})
+                        result["direction"] = direction
+
                     else:
                         result = {"status": "unknown_tool"}
+
                     responses.append(types.FunctionResponse(
-                        id=fc.id, name=name, response=result,
-                        scheduling=types.FunctionResponseScheduling.WHEN_IDLE))
+                        id=fc.id,
+                        name=name,
+                        response=result,
+                        scheduling=types.FunctionResponseScheduling.WHEN_IDLE,
+                    ))
                 if responses:
-                    # Reply immediately so audio never stalls.
                     await live_session.send_tool_response(function_responses=responses)
 
             async def downstream() -> None:
-                """Gemini -> Phone. receive() yields ONE turn, so it MUST live inside while True."""
                 while True:
                     async for response in live_session.receive():
                         if response.tool_call:
-                            await handle_tool_call(response.tool_call)
+                            # Run tool call handling without blocking incoming action_result frames in upstream()!
+                            t = asyncio.create_task(handle_tool_call(response.tool_call))
+                            _BG_TASKS.add(t)
+                            t.add_done_callback(_BG_TASKS.discard)
                             continue
                         sc = response.server_content
                         if sc is None:
@@ -304,7 +471,7 @@ async def run_live_voice_bridge(
                                     await send({"type": "audio",
                                                 "data": base64.b64encode(blob.data).decode("ascii")})
                         if sc.input_transcription and sc.input_transcription.text:
-                            text = sc.input_transcription.text
+                            text = redact_sensitive_text(sc.input_transcription.text)
                             await send({"type": "user_transcript", "text": text})
                             if on_transcript:
                                 on_transcript("user", text)
@@ -319,8 +486,7 @@ async def run_live_voice_bridge(
                             turn_text = state["current_turn_ai_text"]
                             state["current_turn_ai_text"] = ""
                             if not state["freeze_already_fired"] and verbal_freeze_confirmed(turn_text):
-                                await fire_freeze("Verbal freeze confirmation: " + turn_text[:200],
-                                                  "verbal_safety_net")
+                                await fire_freeze("Verbal freeze confirmation: " + turn_text[:200], "verbal_safety_net")
 
             tasks = [asyncio.create_task(upstream()), asyncio.create_task(downstream())]
             done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
@@ -338,3 +504,8 @@ async def run_live_voice_bridge(
             await send({"type": "error", "message": str(exc)[:400]})
         except Exception:
             pass
+    finally:
+        for fut in pending_actions.values():
+            if not fut.done():
+                fut.cancel()
+        pending_actions.clear()

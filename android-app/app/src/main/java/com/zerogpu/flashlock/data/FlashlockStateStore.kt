@@ -4,19 +4,24 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import java.text.NumberFormat
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
 import java.util.Locale
 
 data class DetectedTransaction(
     val utr: String,
-    val amount: Long,
+    val amount: Double,
     val payee: String,
     val vpa: String,
     val timestamp: String,
     val bankName: String = "",
     val appSource: String = "",
+    val status: String = "completed",
     val rawSnippet: String = "",
     val selectedForFreeze: Boolean = true,
+    val userOverride: Boolean? = null,
     val votes: Int = 1,
 )
 
@@ -27,6 +32,8 @@ data class FlashlockUiState(
     val mediaProjectionActive: Boolean = false,
     val liveVoiceConnected: Boolean = false,
     val liveStatus: String = "Idle",
+    val isNetworkAvailable: Boolean = true,
+    val networkStatusText: String = "",
     val isMicMuted: Boolean = false,
     val userAudioLevel: Float = 0f,
     val aiAudioLevel: Float = 0f,
@@ -49,6 +56,28 @@ data class FlashlockUiState(
     val targetPortalUrl: String = "https://dummy-cybercrime.web.app/?mode=form&autofill=1",
 )
 
+object PrivacyRedactor {
+    private val otpRegex = Regex(
+        """\b(otp|one[\s-]*time[\s-]*password|verification\s*code|passcode|mpin|upi\s*pin|pin|cvv)\s*[:=\-#]?\s*(\d{3,8})\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val panRegex = Regex("""\b([A-Z]{5}\d{4}[A-Z])\b""")
+    private val aadhaarRegex = Regex(
+        """\b(aadhaar|aadhar|uidai|uid)\s*[:=\-#]?\s*(\d{4}[\s-]?\d{4}[\s-]?\d{4})\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val card16Regex = Regex("""\b(\d{4})[\s-]?(\d{4})[\s-]?(\d{4})[\s-]?(\d{4})\b""")
+
+    fun redact(text: String): String {
+        if (text.isBlank()) return text
+        var out = otpRegex.replace(text) { m -> "${m.groupValues[1]}: [REDACTED]" }
+        out = panRegex.replace(out, "[REDACTED-PAN]")
+        out = aadhaarRegex.replace(out) { m -> "${m.groupValues[1]}: [REDACTED-AADHAAR]" }
+        out = card16Regex.replace(out) { m -> "XXXX-XXXX-XXXX-${m.groupValues[4]}" }
+        return out
+    }
+}
+
 object FlashlockStateStore {
     private val _state = MutableStateFlow(FlashlockUiState())
     val state: StateFlow<FlashlockUiState> = _state.asStateFlow()
@@ -61,7 +90,7 @@ object FlashlockStateStore {
     )
     private val vpaRegex = Regex("""\b([a-zA-Z0-9._-]{2,}@[a-zA-Z]{2,})\b""")
     private val timeRegex = Regex(
-        """\b((?:[01]?\d|2[0-3]):[0-5]\d(?:\s?(?:AM|PM|IST))?|\d{1,2}\s*mins?\s*ago)\b""",
+        """\b((?:[01]?\d|2[0-3]):[0-5]\d(?:\s?(?:AM|PM|IST))?|\d{1,2}\s*mins?\s*ago|Just now)\b""",
         RegexOption.IGNORE_CASE,
     )
     private val benignRegex = Regex(
@@ -72,6 +101,9 @@ object FlashlockStateStore {
         """\b(HDFC|SBI|ICICI|Axis|Kotak|PNB|BOB|Yes Bank)(?:\s*Bank)?(?:\s*[^\w\s]*\s*\d{4})?""",
         RegexOption.IGNORE_CASE,
     )
+    private val refundedRegex = Regex("""\b(refunded|refund\s+credited|reversed|reversal|credited\s+back)\b""", RegexOption.IGNORE_CASE)
+    private val failedRegex = Regex("""\b(failed|declined|unsuccessful|payment\s+failed)\b""", RegexOption.IGNORE_CASE)
+    private val pendingRegex = Regex("""\b(pending|processing|awaiting|in\s+progress)\b""", RegexOption.IGNORE_CASE)
 
     private val coercionRules: List<Pair<String, Regex>> = listOf(
         "digital_arrest" to Regex("""digital\s*arrest|arrest\s*warrant""", RegexOption.IGNORE_CASE),
@@ -80,6 +112,36 @@ object FlashlockStateStore {
         "police_threat" to Regex("""\bpolice\b|fir\b|custody""", RegexOption.IGNORE_CASE),
         "urgency_pressure" to Regex("""immediately|urgent|within\s*\d+\s*min""", RegexOption.IGNORE_CASE),
     )
+
+    fun formatAmountPlain(amount: Double): String {
+        val bd = BigDecimal.valueOf(amount).setScale(2, RoundingMode.HALF_UP)
+        val stripped = bd.stripTrailingZeros()
+        return if (stripped.scale() <= 0) {
+            bd.setScale(0, RoundingMode.HALF_UP).toPlainString()
+        } else {
+            bd.toPlainString()
+        }
+    }
+
+    fun formatInrExact(amount: Double): String {
+        val bd = BigDecimal.valueOf(amount).setScale(2, RoundingMode.HALF_UP)
+        val whole = bd.toBigInteger().toString()
+        val frac = bd.toPlainString().substringAfter(".", "00")
+        val grouped = if (whole.length > 3) {
+            val last3 = whole.takeLast(3)
+            var rest = whole.dropLast(3)
+            val parts = mutableListOf<String>()
+            while (rest.length > 2) {
+                parts.add(0, rest.takeLast(2))
+                rest = rest.dropLast(2)
+            }
+            if (rest.isNotEmpty()) parts.add(0, rest)
+            parts.joinToString(",") + "," + last3
+        } else {
+            whole
+        }
+        return if (frac == "00") "INR $grouped" else "INR $grouped.$frac"
+    }
 
     fun setGuardianActive(active: Boolean) {
         _state.update {
@@ -112,6 +174,15 @@ object FlashlockStateStore {
         _state.update { it.copy(liveStatus = status) }
     }
 
+    fun setNetworkState(available: Boolean, statusText: String = "") {
+        _state.update {
+            it.copy(
+                isNetworkAvailable = available,
+                networkStatusText = statusText,
+            )
+        }
+    }
+
     fun setMicMuted(muted: Boolean) {
         _state.update {
             it.copy(
@@ -131,7 +202,7 @@ object FlashlockStateStore {
     }
 
     fun setUserTranscript(text: String) {
-        val clean = text.trim()
+        val clean = PrivacyRedactor.redact(text.trim())
         if (clean.isEmpty()) return
         val newClues = detectClues(clean)
         _state.update { cur ->
@@ -159,14 +230,14 @@ object FlashlockStateStore {
     }
 
     fun setLastNotifSummary(summary: String) {
-        _state.update { it.copy(lastNotifSummary = summary.take(280)) }
+        _state.update { it.copy(lastNotifSummary = PrivacyRedactor.redact(summary).take(280)) }
     }
 
     fun updateVisibleScreenSummary(packageName: String, summary: String) {
         _state.update {
             it.copy(
                 activePackageName = packageName,
-                visibleScreenSummary = summary.take(900),
+                visibleScreenSummary = PrivacyRedactor.redact(summary).take(1100),
             )
         }
     }
@@ -210,9 +281,21 @@ object FlashlockStateStore {
         _state.update { cur ->
             cur.copy(
                 transactions = cur.transactions.map { tx ->
-                    if (tx.utr == utr) tx.copy(selectedForFreeze = !tx.selectedForFreeze) else tx
+                    if (tx.utr == utr) {
+                        val nextSel = !tx.selectedForFreeze
+                        tx.copy(selectedForFreeze = nextSel, userOverride = nextSel)
+                    } else {
+                        tx
+                    }
                 },
             )
+        }
+    }
+
+    fun applyServerSyncedTransactions(synced: List<DetectedTransaction>) {
+        if (synced.isEmpty()) return
+        _state.update { cur ->
+            cur.copy(transactions = synced)
         }
     }
 
@@ -236,14 +319,8 @@ object FlashlockStateStore {
         }
     }
 
-    /**
-     * Extracts 12-digit UTRs, INR amounts, VPAs, payees, and timestamps using a
-     * 5-node sliding window plus a full-receipt join (when chunks.size in 4..45)
-     * so FlowPay Home, FlowPay History, FlowPay Receipt Detail, and Messages SMS
-     * all resolve cleanly on Frame #1.
-     */
     fun ingestScreenChunks(packageName: String, chunks: List<String>, elapsedMs: Long) {
-        val cleaned = chunks.map { it.trim() }.filter { it.isNotEmpty() }
+        val cleaned = chunks.map { PrivacyRedactor.redact(it.trim()) }.filter { it.isNotEmpty() }
         if (cleaned.isEmpty() || _state.value.isFrozenLocked) return
 
         val windows = mutableListOf<String>()
@@ -269,8 +346,9 @@ object FlashlockStateStore {
                 ?: if (cleaned.size in 4..45) amountRegex.find(fullJoined) else null
             val parsedAmount = amountMatch?.groupValues?.getOrNull(1)
                 ?.replace(",", "")
-                ?.substringBefore(".")
-                ?.toLongOrNull() ?: 0L
+                ?.toDoubleOrNull()
+                ?.let { BigDecimal.valueOf(it).setScale(2, RoundingMode.HALF_UP).toDouble() }
+                ?: 0.0
 
             val vpa = vpaRegex.find(normalizedWin)?.groupValues?.getOrNull(1)
                 ?: (if (cleaned.size in 4..45) vpaRegex.find(fullJoined)?.groupValues?.getOrNull(1) else null)
@@ -284,18 +362,20 @@ object FlashlockStateStore {
                 ?: (if (cleaned.size in 4..45) bankRegex.find(fullJoined)?.value else null)
                 ?: ""
 
+            val txStatus = detectStatus(normalizedWin)
             val payeeCandidate = guessPayeeName(normalizedWin, vpa)
 
             for (utr in utrs) {
                 if (!isPlausibleNpciUtr(utr)) continue
                 val existing = discovered[utr]
-                val bestAmount = if (parsedAmount > 0L) parsedAmount else (existing?.amount ?: 0L)
+                val bestAmount = if (parsedAmount > 0.0) parsedAmount else (existing?.amount ?: 0.0)
                 val bestVpa = vpa.ifBlank { existing?.vpa ?: "" }
                 val bestPayee = payeeCandidate.ifBlank { existing?.payee ?: bestVpa }
                 val combinedCheck = "$bestPayee $bestVpa $normalizedWin"
-                val isBenign = benignRegex.containsMatchIn(combinedCheck) || (bestAmount in 1L..499L)
+                val nonActionable = txStatus in setOf("failed", "pending", "refunded")
+                val isBenign = nonActionable || benignRegex.containsMatchIn(combinedCheck) || (bestAmount > 0.0 && bestAmount < 500.0)
 
-                if (existing == null || (existing.amount == 0L && bestAmount > 0L) || (existing.vpa.isBlank() && bestVpa.isNotBlank())) {
+                if (existing == null || (existing.amount == 0.0 && bestAmount > 0.0) || (existing.vpa.isBlank() && bestVpa.isNotBlank())) {
                     discovered[utr] = DetectedTransaction(
                         utr = utr,
                         amount = bestAmount,
@@ -304,6 +384,7 @@ object FlashlockStateStore {
                         timestamp = timeStr.ifBlank { existing?.timestamp ?: "Just now" },
                         bankName = bankStr.ifBlank { existing?.bankName ?: "" },
                         appSource = packageName,
+                        status = txStatus,
                         rawSnippet = normalizedWin.take(220),
                         selectedForFreeze = !isBenign,
                     )
@@ -317,36 +398,41 @@ object FlashlockStateStore {
         _state.update { cur ->
             if (cur.isFrozenLocked) return@update cur
             val merged = LinkedHashMap<String, DetectedTransaction>()
-            for (old in cur.transactions) {
-                merged[old.utr] = old
-            }
+            for (old in cur.transactions) merged[old.utr] = old
             for ((utr, fresh) in discovered) {
                 val prev = merged[utr]
                 if (prev == null) {
                     merged[utr] = fresh
                 } else {
-                    val amt = if (fresh.amount > 0L) fresh.amount else prev.amount
+                    val amt = if (fresh.amount > 0.0) fresh.amount else prev.amount
                     val vpa = fresh.vpa.ifBlank { prev.vpa }
                     val payee = if (prev.payee.isNotBlank() && prev.payee != "UPI Beneficiary" && prev.payee != prev.vpa) {
                         prev.payee
                     } else {
                         fresh.payee.ifBlank { prev.payee }
                     }
-                    val benign = benignRegex.containsMatchIn("$payee $vpa ${fresh.rawSnippet}") || (amt in 1L..499L)
+                    val status = if (fresh.status != "completed") fresh.status else prev.status
+                    val nonActionable = status in setOf("failed", "pending", "refunded")
+                    val benign = nonActionable || benignRegex.containsMatchIn("$payee $vpa ${fresh.rawSnippet}") || (amt > 0.0 && amt < 500.0)
+                    val selected = when (prev.userOverride) {
+                        true -> true
+                        false -> false
+                        null -> !benign
+                    }
                     merged[utr] = prev.copy(
                         amount = amt,
                         payee = payee,
                         vpa = vpa,
+                        status = status,
                         timestamp = prev.timestamp.ifBlank { fresh.timestamp },
                         bankName = prev.bankName.ifBlank { fresh.bankName },
                         votes = prev.votes + 1,
-                        selectedForFreeze = if (benign) false else prev.selectedForFreeze,
+                        selectedForFreeze = selected,
                     )
                 }
             }
-            val sorted = merged.values.sortedByDescending { it.amount }
             cur.copy(
-                transactions = sorted,
+                transactions = merged.values.toList(),
                 coercionClues = (cur.coercionClues + detectedClues).distinct(),
                 lastReadLatencyMs = elapsedMs,
             )
@@ -358,16 +444,22 @@ object FlashlockStateStore {
         _state.update { cur ->
             if (cur.isFrozenLocked) return@update cur
             val merged = LinkedHashMap<String, DetectedTransaction>()
-            for (old in cur.transactions) {
-                merged[old.utr] = old
-            }
+            for (old in cur.transactions) merged[old.utr] = old
             for (rem in remoteList) {
                 if (rem.utr.length != 12) continue
                 val prev = merged[rem.utr]
-                val amt = if (rem.amount > 0L) rem.amount else (prev?.amount ?: 0L)
+                val amt = if (rem.amount > 0.0) rem.amount else (prev?.amount ?: 0.0)
                 val vpa = rem.vpa.ifBlank { prev?.vpa ?: "" }
                 val payee = rem.payee.ifBlank { prev?.payee ?: vpa.ifBlank { "UPI Beneficiary" } }
-                val benign = benignRegex.containsMatchIn("$payee $vpa ${rem.rawSnippet}") || (amt in 1L..499L)
+                val status = rem.status.ifBlank { prev?.status ?: "completed" }
+                val override = rem.userOverride ?: prev?.userOverride
+                val nonActionable = status in setOf("failed", "pending", "refunded")
+                val benign = nonActionable || benignRegex.containsMatchIn("$payee $vpa ${rem.rawSnippet}") || (amt > 0.0 && amt < 500.0)
+                val selected = when (override) {
+                    true -> true
+                    false -> false
+                    null -> rem.selectedForFreeze && !benign
+                }
                 merged[rem.utr] = DetectedTransaction(
                     utr = rem.utr,
                     amount = amt,
@@ -376,13 +468,15 @@ object FlashlockStateStore {
                     timestamp = rem.timestamp.ifBlank { prev?.timestamp ?: "Just now" },
                     bankName = rem.bankName.ifBlank { prev?.bankName ?: "" },
                     appSource = rem.appSource.ifBlank { prev?.appSource ?: "vision" },
+                    status = status,
                     rawSnippet = rem.rawSnippet.ifBlank { prev?.rawSnippet ?: "" },
-                    selectedForFreeze = prev?.selectedForFreeze ?: !benign,
+                    selectedForFreeze = selected,
+                    userOverride = override,
                     votes = maxOf(rem.votes, (prev?.votes ?: 0) + 1),
                 )
             }
             cur.copy(
-                transactions = merged.values.sortedByDescending { it.amount },
+                transactions = merged.values.toList(),
                 coercionClues = (cur.coercionClues + remoteClues).distinct(),
             )
         }
@@ -396,8 +490,12 @@ object FlashlockStateStore {
         return getSelectedFraudTransactions().joinToString(", ") { it.utr }
     }
 
-    fun buildTotalDisputedAmount(): Long {
-        return getSelectedFraudTransactions().sumOf { it.amount }
+    fun buildTotalDisputedAmount(): Double {
+        var total = BigDecimal.ZERO
+        for (tx in getSelectedFraudTransactions()) {
+            total = total.add(BigDecimal.valueOf(tx.amount))
+        }
+        return total.setScale(2, RoundingMode.HALF_UP).toDouble()
     }
 
     fun buildPrimaryVpa(): String {
@@ -407,41 +505,36 @@ object FlashlockStateStore {
             ?: ""
     }
 
-    fun buildPayeesCsv(): String {
-        return getSelectedFraudTransactions()
-            .map { if (it.vpa.isNotBlank()) "${it.payee} (${it.vpa})" else it.payee }
-            .distinct()
-            .joinToString(", ")
-    }
-
+    /**
+     * Builds complaint text strictly from REAL captured transactions (NEVER fabricates hardcoded demo data!).
+     */
     fun buildFormalComplaint(): String {
         val st = _state.value
         val selected = st.transactions.filter { it.selectedForFreeze }
-        if (selected.isEmpty()) {
-            return (
-                "Urgent Golden-Hour UPI Financial Fraud Report (1930 Protocol): " +
-                "Complainant was coerced under false CBI/RBI digital-arrest verification pretexts into " +
-                "transferring INR 1,04,000 via UPI (Verified 12-digit UTRs: 635414079912 for INR 84,500 to " +
-                "legal.escrow9@okaxis; 635414081144 for INR 19,500 to fast.settle22@ybl). " +
-                "Request immediate Layer-1 beneficiary bank lien under RBI Circular DBR.No.Leg.BC.78 and " +
-                "action under BNS Sec 319(2), BNS Sec 318(4), and IT Act Sec 66D."
-            ).take(1450)
-        }
-        val nf = NumberFormat.getNumberInstance(Locale("en", "IN"))
-        val total = selected.sumOf { it.amount }
+        if (selected.isEmpty()) return ""
+        val total = buildTotalDisputedAmount()
         val txDetails = selected.joinToString("; ") { tx ->
             val who = if (tx.vpa.isNotBlank()) "${tx.payee} (${tx.vpa})" else tx.payee
-            "UTR ${tx.utr} - INR ${nf.format(tx.amount)} to $who"
+            "UTR ${tx.utr} - ${formatInrExact(tx.amount)} to $who"
         }
         val clues = st.coercionClues.joinToString(", ").ifBlank { "impersonation and urgency coercion" }
         return (
             "Urgent Golden-Hour UPI Financial Fraud Report (1930 Protocol): " +
-            "Complainant was coerced ($clues) into transferring a total of INR ${nf.format(total)} across " +
+            "Complainant was coerced ($clues) into transferring a total of ${formatInrExact(total)} across " +
             "${selected.size} unauthorized/deceptive UPI transaction(s): $txDetails. " +
-            "Benign daily spends were automatically excluded. Request immediate Layer-1 debit freeze/lien " +
-            "on beneficiary accounts under RBI Circular DBR.No.Leg.BC.78 and FIR under BNS Sec 319(2), " +
-            "BNS Sec 318(4), and IT Act Sec 66D."
+            "Benign, failed, pending, refunded, and user-excluded transactions were omitted. " +
+            "Request immediate Layer-1 debit freeze/lien on beneficiary accounts under RBI Circular " +
+            "DBR.No.Leg.BC.78 and FIR under BNS Sec 319(2), BNS Sec 318(4), and IT Act Sec 66D."
         ).take(1450)
+    }
+
+    private fun detectStatus(text: String): String {
+        return when {
+            refundedRegex.containsMatchIn(text) -> "refunded"
+            failedRegex.containsMatchIn(text) -> "failed"
+            pendingRegex.containsMatchIn(text) -> "pending"
+            else -> "completed"
+        }
     }
 
     private fun isPlausibleNpciUtr(utr: String): Boolean {

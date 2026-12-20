@@ -7,5 +7,4 @@ pydantic>=2.10.0
 reportlab>=4.2.5
 pillow>=11.0.0
 google-genai>=3.2.0
-razorpay>=1.4.2
 websockets>=14.0

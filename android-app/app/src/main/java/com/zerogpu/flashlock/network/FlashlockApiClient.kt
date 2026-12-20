@@ -20,8 +20,8 @@ object FlashlockApiClient {
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(3, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
-        .writeTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .writeTimeout(6, TimeUnit.SECONDS)
         .build()
 
     @Volatile
@@ -62,6 +62,38 @@ object FlashlockApiClient {
         return fallback
     }
 
+    suspend fun syncLocalTransactionsToBackend() = withContext(Dispatchers.IO) {
+        val st = FlashlockStateStore.state.value
+        if (st.transactions.isEmpty()) return@withContext
+        val cleanBase = st.backendBaseUrl.trim().trimEnd('/')
+        val sid = ensureSessionSync(cleanBase)
+        try {
+            val txArray = buildTransactionJsonArray(st.transactions)
+            val cluesArray = JSONArray().apply { st.coercionClues.forEach { put(it) } }
+            val syncBody = JSONObject().apply {
+                put("transactions", txArray)
+                put("transcript", st.spokenTranscript)
+                put("coercion_clues", cluesArray)
+            }
+            val syncReq = Request.Builder()
+                .url("$cleanBase/api/session/$sid/sync-phone-demo")
+                .post(syncBody.toString().toRequestBody(jsonMediaType))
+                .build()
+            httpClient.newCall(syncReq).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val root = JSONObject(resp.body?.string().orEmpty())
+                    val arr = root.optJSONArray("transactions") ?: return@use
+                    val parsed = parseTransactionJsonArray(arr)
+                    if (parsed.isNotEmpty()) {
+                        FlashlockStateStore.mergeBackendTransactions(parsed)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "syncLocalTransactionsToBackend skipped: ${e.message}")
+        }
+    }
+
     suspend fun sendScreenFrame(jpegBase64: String) = withContext(Dispatchers.IO) {
         val st = FlashlockStateStore.state.value
         if (st.isFrozenLocked || jpegBase64.isBlank()) return@withContext
@@ -86,29 +118,7 @@ object FlashlockApiClient {
                 if (bodyStr.isBlank()) return@withContext
 
                 val root = JSONObject(bodyStr)
-                val txArr = root.optJSONArray("transactions") ?: JSONArray()
-                val parsedTxs = mutableListOf<DetectedTransaction>()
-                for (i in 0 until txArr.length()) {
-                    val item = txArr.optJSONObject(i) ?: continue
-                    val utr = item.optString("utr", "").trim()
-                    if (utr.length != 12) continue
-                    val payeeRaw = item.optString("payee", "").trim()
-                    val vpa = if (payeeRaw.contains("@")) payeeRaw else item.optString("vpa", "").trim()
-                    parsedTxs.add(
-                        DetectedTransaction(
-                            utr = utr,
-                            amount = item.optLong("amount", 0L),
-                            payee = payeeRaw.ifBlank { vpa.ifBlank { "UPI Beneficiary" } },
-                            vpa = vpa,
-                            timestamp = item.optString("timestamp", ""),
-                            bankName = item.optString("bank_name", ""),
-                            appSource = item.optString("app_source", "vision"),
-                            rawSnippet = item.optString("raw_text", ""),
-                            votes = item.optInt("votes", 1),
-                        ),
-                    )
-                }
-
+                val parsedTxs = parseTransactionJsonArray(root.optJSONArray("transactions") ?: JSONArray())
                 val cluesArr = root.optJSONArray("coercion_clues") ?: JSONArray()
                 val clues = mutableListOf<String>()
                 for (i in 0 until cluesArr.length()) {
@@ -122,36 +132,24 @@ object FlashlockApiClient {
         }
     }
 
-    suspend fun pushFreezePacketToBackend(summary: String = "") = withContext(Dispatchers.IO) {
+    suspend fun pushFreezePacketToBackend(summary: String = ""): Boolean = withContext(Dispatchers.IO) {
         val st = FlashlockStateStore.state.value
+        val selected = st.transactions.filter { it.selectedForFreeze }
+        if (selected.isEmpty()) return@withContext false
+
         val cleanBase = st.backendBaseUrl.trim().trimEnd('/')
         val sid = ensureSessionSync(cleanBase)
 
         try {
-            val txArray = JSONArray()
-            for (tx in st.transactions) {
-                txArray.put(
-                    JSONObject().apply {
-                        put("utr", tx.utr)
-                        put("amount", tx.amount)
-                        put("payee", tx.payee)
-                        put("vpa", tx.vpa)
-                        put("timestamp", tx.timestamp)
-                        put("bank_name", tx.bankName)
-                        put("app_source", tx.appSource)
-                        put("raw_text", tx.rawSnippet)
-                        put("selected_for_freeze", tx.selectedForFreeze)
-                    },
-                )
-            }
-            val cluesArray = JSONArray()
-            for (c in st.coercionClues) cluesArray.put(c)
+            val txArray = buildTransactionJsonArray(st.transactions)
+            val cluesArray = JSONArray().apply { st.coercionClues.forEach { put(it) } }
+            val complaint = summary.ifBlank { FlashlockStateStore.buildFormalComplaint() }
 
             val syncBody = JSONObject().apply {
                 put("transactions", txArray)
                 put("transcript", st.spokenTranscript)
                 put("coercion_clues", cluesArray)
-                put("summary", summary.ifBlank { FlashlockStateStore.buildFormalComplaint() })
+                put("summary", complaint)
             }
 
             val syncReq = Request.Builder()
@@ -161,7 +159,7 @@ object FlashlockApiClient {
             httpClient.newCall(syncReq).execute().close()
 
             val freezeBody = JSONObject().apply {
-                put("summary", summary.ifBlank { FlashlockStateStore.buildFormalComplaint() })
+                put("summary", complaint)
                 if (st.lastDocketId.isNotBlank()) {
                     put("docket_id", st.lastDocketId)
                 }
@@ -176,10 +174,14 @@ object FlashlockApiClient {
                     if (docket.isNotBlank()) {
                         FlashlockStateStore.setLastDocketId(docket)
                     }
+                    return@withContext true
                 }
+                Log.w(TAG, "Backend freeze returned HTTP ${resp.code}")
+                return@withContext false
             }
         } catch (e: Exception) {
             Log.w(TAG, "pushFreezePacketToBackend warning: ${e.message}")
+            return@withContext false
         }
     }
 
@@ -198,5 +200,65 @@ object FlashlockApiClient {
             } catch (_: Exception) {
             }
         }
+    }
+
+    private fun buildTransactionJsonArray(list: List<DetectedTransaction>): JSONArray {
+        val txArray = JSONArray()
+        for (tx in list) {
+            txArray.put(
+                JSONObject().apply {
+                    put("utr", tx.utr)
+                    put("amount", tx.amount)
+                    put("payee", tx.payee)
+                    put("vpa", tx.vpa)
+                    put("timestamp", tx.timestamp)
+                    put("bank_name", tx.bankName)
+                    put("app_source", tx.appSource)
+                    put("status", tx.status)
+                    put("raw_text", tx.rawSnippet)
+                    if (tx.userOverride != null) {
+                        put("selected_for_freeze", tx.userOverride)
+                    } else {
+                        put("selected_for_freeze", tx.selectedForFreeze)
+                    }
+                },
+            )
+        }
+        return txArray
+    }
+
+    fun parseTransactionJsonArray(txArr: JSONArray): List<DetectedTransaction> {
+        val parsedTxs = mutableListOf<DetectedTransaction>()
+        for (i in 0 until txArr.length()) {
+            val item = txArr.optJSONObject(i) ?: continue
+            val utr = item.optString("utr", "").trim()
+            if (utr.length != 12) continue
+            val payeeRaw = item.optString("payee", "").trim()
+            val vpa = item.optString("vpa", "").trim().ifBlank {
+                if (payeeRaw.contains("@")) payeeRaw else ""
+            }
+            val overrideVal: Boolean? = if (item.has("user_override") && !item.isNull("user_override")) {
+                item.optBoolean("user_override")
+            } else {
+                null
+            }
+            parsedTxs.add(
+                DetectedTransaction(
+                    utr = utr,
+                    amount = item.optDouble("amount", 0.0).let { if (it.isNaN()) 0.0 else it },
+                    payee = payeeRaw.ifBlank { vpa.ifBlank { "UPI Beneficiary" } },
+                    vpa = vpa,
+                    timestamp = item.optString("timestamp", ""),
+                    bankName = item.optString("bank_name", ""),
+                    appSource = item.optString("app_source", "vision"),
+                    status = item.optString("status", "completed"),
+                    rawSnippet = item.optString("raw_text", ""),
+                    selectedForFreeze = item.optBoolean("selected_for_freeze", true),
+                    userOverride = overrideVal,
+                    votes = item.optInt("votes", 1),
+                ),
+            )
+        }
+        return parsedTxs
     }
 }

@@ -4,11 +4,11 @@
 
 Built by **Team ZeroGPU** (**Suman Das** — Lead Systems Engineer, **Joydeep Dutta** — Demo & Stage Operations) for **Hack Sangram (Kernel 1.0), Dept. of IT, Jadavpur University** — *Problem Statement #4: Death to Dashboards*.
 
-[![Latest Release](https://img.shields.io/github/v/release/cyberzapp/flashlock?label=Download%20Flashlock%20APK&color=2B59FF&style=for-the-badge)](https://github.com/cyberzapp/flashlock/releases/latest)
+[![Latest Release](https://img.shields.io/github/v/release/cyberzapp/flashlock?label=Download%20Flashlock%20v2.0%20APKs&color=2B59FF&style=for-the-badge)](https://github.com/cyberzapp/flashlock/releases/latest)
 [![Android Min SDK](https://img.shields.io/badge/Android-8.0%2B%20(API%2026--34)-14161B?style=for-the-badge)](https://github.com/cyberzapp/flashlock/releases/latest)
 [![Gemini 4 Live](https://img.shields.io/badge/Gemini%204%20Live-v1beta%20Full--Duplex-2B59FF?style=for-the-badge)](#system-architecture)
 
-> **Direct APK Download:** Grab the latest pre-built Android package from [**GitHub Releases (`v1.0.0`) -> `Flashlock.apk`**](https://github.com/cyberzapp/flashlock/releases/latest).
+> **Direct APK Downloads:** Grab all 3 standalone Android APKs from [**GitHub Releases (`v2.0.0`)**](https://github.com/cyberzapp/flashlock/releases/latest) — `Flashlock.apk`, `FlowPay.apk` (custom judge-selectable amounts & dummy UPIs), and `Messages.apk` (live synced bank SMS).
 >
 > **Ethical Simulation Boundary:** Flashlock never submits test complaints to live `cybercrime.gov.in`. All demo runs route strictly to the Firebase-hosted **National Cyber Crime Reporting Portal Replica** (`https://dummy-cybercrime.web.app/?mode=form&autofill=1`), visibly labeled `DEMO REPLICA - Hack Sangram Safe Simulation`.
 
@@ -19,11 +19,12 @@ Built by **Team ZeroGPU** (**Suman Das** — Lead Systems Engineer, **Joydeep Du
 During an active UPI or "digital arrest" scam, victims have a narrow **golden hour** to report 12-digit UTRs before stolen funds are layered across mule accounts. Traditional cybercrime portals force panicking victims through 11+ form fields, dropdowns, and manual UTR transcription.
 
 **Flashlock kills the dashboard entirely:**
-- **Calm Voice-First Sanctuary:** One tap launches a full-duplex **Gemini 4 Live** voice companion that speaks naturally in **Kolkata Bengali (বাংলা)**, **Hindi**, or **Indian English**.
-- **Continuous 1 FPS Screen Vision + Sub-Millisecond Bank Alert Capture:** Watches payment apps, SMS threads, and browser screens simultaneously, extracting 12-digit UTRs via multi-frame per-digit majority voting with NPCI `YDDD` Julian-date validation.
-- **Automatic Benign Spend Pruning:** Isolates high-value coercion transfers (`INR 84,500`, `INR 19,500`) while automatically excluding small everyday spends (Kolkata Metro, Swiggy, tea).
-- **Hands-Free Screen Control:** Opens apps (`open_app`), triggers emergency freeze (`execute_emergency_freeze`), launches the 11-field auto-filled portal without ever touching Chrome's URL bar, and physically taps `Next`, `Preview & Continue`, and `Confirm & Submit` (`click_on_screen` / `scroll_screen`).
-- **Police Evidence PDF & Live 1930 Nodal Desk:** Generates a ReportLab A4 evidence packet strictly under `5 MB` citing `BNS Sec 319(2)`, `BNS Sec 318(4)`, `IT Act Sec 66D`, and `RBI Circular DBR.No.Leg.BC.78`, and streams live `NEW_FREEZE_PACKET` events to the `/desk` nodal monitor.
+- **Calm Voice-First Sanctuary & Smart Audio Routing:** One tap launches a full-duplex **Gemini 4 Live** voice companion in **Kolkata Bengali (বাংলা)**, **Hindi**, or **Indian English**. Automatically routes to connected **Bluetooth / wired / USB headphones** (with live hot-plug switching) and falls back to loudspeaker only when no headset is connected.
+- **Intelligent Evidence Reconciliation (`reconciliation.py`):** Merges duplicate transactions across FlowPay, Bank SMS, and Vision OCR via source-weighted per-digit consensus + NPCI `YDDD` Julian checks; preserves exact decimal paise (`INR 499.75`); preserves multiple distinct payments to the same beneficiary; excludes failed, pending, and refunded transfers (linking refunds to original debits); detects cross-source conflicts; and tracks field-level confidence & provenance.
+- **Conversational Memory & Correction (Zero Dashboards):** Correct any transaction purely by voice (e.g., *"না, শেষের চব্বিশ হাজারটা আমি নিজে দিয়েছি"* -> excludes `INR 24,000` and recalculates `INR 1,04,000` immediately; or explicitly include a `INR 99` scam transfer).
+- **Verified Autonomous Screen Control & Real-Time Chrome Form Editing:** Opens any website in Chrome (`open_url`), fills or edits ANY blank or already-filled form input box in real time (`fill_field`, strictly excluding Chrome's address bar), taps buttons (`click_on_screen`), and scrolls (`scroll_screen`) — waiting for real on-device `action_result` verification before reporting success to Gemini.
+- **Privacy-First Processing & Network Resilience:** Perceptual `16x16` screen-change detection cuts static frame traffic, on-device + backend redaction scrubs OTPs/PINs/PAN/Aadhaar/16-digit cards while preserving 12-digit UTRs, single-receipt image picker avoids blanket gallery scans, automatic RAM TTL deletes expired sessions, and live `ConnectivityManager` banners detect internet drops and auto-reconnect cleanly.
+- **Police Evidence PDF & Live 1930 Nodal Desk:** Refuses empty/unverified reports (`HTTP 422`), deduplicates dockets, purges receiver packets on session wipe, generates `<5 MB` ReportLab A4 evidence packets citing `BNS Sec 319(2)`, `BNS Sec 318(4)`, `IT Act Sec 66D`, and `RBI Circular DBR.No.Leg.BC.78`, and streams live updates to `/desk`.
 
 ---
 
@@ -210,10 +211,14 @@ Open the live 1930 Nodal Freeze Desk in your browser: **`http://127.0.0.1:8000/d
 export ANDROID_HOME="$HOME/Library/Android/sdk"
 export PATH="$ANDROID_HOME/platform-tools:$PATH"
 
-curl -L -o Flashlock.apk https://github.com/cyberzapp/flashlock/releases/download/v1.0.0/Flashlock.apk
+curl -L -o Flashlock.apk https://github.com/cyberzapp/flashlock/releases/download/v2.0.0/Flashlock.apk
+curl -L -o FlowPay.apk https://github.com/cyberzapp/flashlock/releases/download/v2.0.0/FlowPay.apk
+curl -L -o Messages.apk https://github.com/cyberzapp/flashlock/releases/download/v2.0.0/Messages.apk
 adb devices
 adb reverse tcp:8000 tcp:8000
 adb install -r Flashlock.apk
+adb install -r FlowPay.apk
+adb install -r Messages.apk
 ```
 
 **Option 2 — Build from Source on macOS CLI:**
@@ -289,10 +294,14 @@ Open the live 1930 Nodal Freeze Desk in your browser: **`http://127.0.0.1:8000/d
 $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
 $env:Path = "$env:ANDROID_HOME\platform-tools;$env:Path"
 
-Invoke-WebRequest -Uri "https://github.com/cyberzapp/flashlock/releases/download/v1.0.0/Flashlock.apk" -OutFile "Flashlock.apk"
+Invoke-WebRequest -Uri "https://github.com/cyberzapp/flashlock/releases/download/v2.0.0/Flashlock.apk" -OutFile "Flashlock.apk"
+Invoke-WebRequest -Uri "https://github.com/cyberzapp/flashlock/releases/download/v2.0.0/FlowPay.apk" -OutFile "FlowPay.apk"
+Invoke-WebRequest -Uri "https://github.com/cyberzapp/flashlock/releases/download/v2.0.0/Messages.apk" -OutFile "Messages.apk"
 adb devices
 adb reverse tcp:8000 tcp:8000
 adb install -r Flashlock.apk
+adb install -r FlowPay.apk
+adb install -r Messages.apk
 ```
 
 **Option 2 — Build from Source on Windows PowerShell:**
@@ -337,16 +346,57 @@ adb install -r ..\final-apks\Flashlock.apk
 
 ---
 
+## Free Cloud Backend Hosting Guide (Full `wss://` WebSocket Support)
+
+You do NOT need a paid server to run Flashlock without a USB cable. Because Flashlock streams full-duplex voice over WebSockets (`/ws/live/{session_id}`), use any of these **4 free hosting options** (all pre-configured in this repo via [render.yaml](render.yaml) and [backend/Dockerfile](backend/Dockerfile)):
+
+| Option | Free Tier | WebSockets (`wss://`) | Best For |
+| :--- | :--- | :---: | :--- |
+| **1. Render (Blueprint)** | 750 free hrs/mo | Yes | Fastest 1-click permanent HTTPS URL from GitHub (`render.yaml` ready) |
+| **2. Google Cloud Run** | 2M req/mo + 180k vCPU-sec/mo | Yes (`asia-south1` Mumbai!) | Lowest latency in India + zero USB cable during live demos |
+| **3. Cloudflare Quick Tunnel** | 100% Free (zero signup) | Yes | Instant 3-second `https://*.trycloudflare.com` URL straight to your laptop |
+| **4. Hugging Face Spaces (Docker)** | Free 2 vCPU / 16 GB RAM | Yes | Always-warm Docker container using `backend/Dockerfile` |
+
+### Option 1 — Render (1-Click Free Deploy via `render.yaml`)
+1. Go to [dashboard.render.com](https://dashboard.render.com) -> **New +** -> **Blueprint** -> connect `cyberzapp/flashlock`.
+2. Render automatically detects `render.yaml` (`rootDir: backend`, `plan: free`).
+3. Add your `GEMINI_API_KEY` secret in Render's Environment tab and click **Apply**.
+4. Copy your live URL (`https://flashlock-backend.onrender.com`), open **Flashlock -> Settings (top-right Tune icon)**, paste it into **Backend URL**, and tap **Save Endpoints**.
+
+### Option 2 — Google Cloud Run (Free Tier, Mumbai `asia-south1` Region)
+```bash
+cd backend
+gcloud run deploy flashlock-backend \
+  --source . \
+  --region asia-south1 \
+  --allow-unauthenticated \
+  --timeout 3600 \
+  --set-env-vars "GEMINI_MODEL=gemini-3.8-flash,GEMINI_LIVE_MODEL=gemini-4-live,SESSION_TTL_SECONDS=1800" \
+  --set-env-vars "GEMINI_API_KEY=<YOUR_GEMINI_API_KEY>"
+```
+Paste the printed `https://flashlock-backend-xxxx-el.a.run.app` URL into Flashlock's **Backend URL** setting!
+
+### Option 3 — Cloudflare Quick Tunnel (Zero Signup, Instant 5G Demo Without USB Cable)
+```bash
+# macOS: brew install cloudflared   |   Windows: winget install Cloudflare.cloudflared
+cloudflared tunnel --url http://127.0.0.1:8000
+```
+Cloudflare prints a live `https://<random>.trycloudflare.com` HTTPS/WSS URL in 3 seconds — paste it into Flashlock's **Backend URL** and unplug the USB cable!
+
+---
+
 ## Development Scopes & Production Roadmap
 
-### Delivered in `v1.0.0`
-- Full-duplex **Gemini 4 Live (`v1beta`)** audio + continuous 1 FPS screen vision + 4 `NON_BLOCKING` physical-control tools.
-- Multi-frame per-digit **UTR consensus** with NPCI `YDDD` Julian-date validation and benign spend auto-pruning.
-- Resilient **WebSocket exponential-backoff auto-reconnect** for mobile hotspot stability.
-- One-tap **in-app Police Evidence PDF viewer** (`<5 MB` ReportLab A4) and live SSR + WebSocket **`/desk` 1930 Nodal Freeze Receiver**.
-- Strict **Chrome URL-Bar Guard** and **zero-emoji** native Android Vector Drawable design system.
+### Delivered in `v2.0.0`
+- **Intelligent Evidence Reconciliation (`reconciliation.py`):** Multi-app dedup, weighted OCR consensus, exact paise precision (`499.75`), multiple payments to same beneficiary, failed/pending/refunded handling + refund linking, conflict detection, and field-level provenance.
+- **Conversational Memory & Voice Correction:** Natural Bengali/Hindi/English `update_transaction_selection` recalculation without opening any dashboard.
+- **Verified Autonomous Screen Control & Real-Time Web Form Editing:** `fill_field` + `open_url` + `click_on_screen` + `scroll_screen` with real Android `action_result` verification and strict Chrome URL-bar protection.
+- **Bluetooth & Wired Headset Smart Audio Routing:** Respects connected Bluetooth/wired headphones with live `AudioDeviceCallback` hot-plug switching.
+- **Privacy-First Processing & Network Resilience:** `16x16` perceptual screen-change detection, OTP/PAN/Aadhaar/Card redaction, single-receipt image picker, automatic RAM TTL deletion, and live `ConnectivityManager` offline/online banners + auto-reconnect.
+- **Judge-Proof `FlowPay.apk` & `Messages.apk`:** Enter any custom amount (including decimals), pick from 6 dummy UPI presets or any custom UPI ID, choose `Completed`/`Pending`/`Failed`/`Refunded`, and watch live push notifications + synced bank SMS in `Messages`.
+- **24-Point Automated Regression Suite (`backend/test_smoke.py`)** + Free Cloud Hosting configs (`render.yaml`, `backend/Dockerfile`).
 
-### Next-Phase Scopes
+### Next-Phase Production Scopes
 1. **Direct I4C CFCFRMS & NPCI UDIR API Integration:** Replace the safe simulation portal endpoint with authenticated bank/NPCI Layer-1 lien webhooks under RBI regulatory sandbox approval.
 2. **On-Device Offline Emergency Fallback:** Package quantized on-device UTR OCR + local Hindi/Bengali TTS fallback so Flashlock still isolates UTRs and dials `1930` when cellular data drops completely.
 3. **Play Integrity & Hardware Keystore Attestation:** Cryptographically sign captured screen evidence frames + timestamps with Android Keystore (`StrongBox`) for Section 63 BSA (formerly Section 65B) courtroom admissibility.

@@ -9,6 +9,10 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.projection.MediaProjectionManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -57,10 +61,12 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -207,21 +213,30 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun launchEmergencyPortalFromApp() {
+        val utrs = FlashlockStateStore.buildUtrCsv()
+        val amount = FlashlockStateStore.buildTotalDisputedAmount()
+        val vpa = FlashlockStateStore.buildPrimaryVpa()
+        val summary = FlashlockStateStore.buildFormalComplaint()
+
+        if (utrs.isBlank() || amount <= 0.0) {
+            Toast.makeText(
+                this,
+                "No verified transactions captured yet. Open FlowPay or pick a receipt first.",
+                Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
+
         FlashlockStateStore.setFrozenLocked(true)
         FlashlockStateStore.setAutofillArmed(false)
-
-        val utrs = FlashlockStateStore.buildUtrCsv().ifBlank { "635414079912, 635414081144" }
-        val amount = FlashlockStateStore.buildTotalDisputedAmount().let { if (it > 0L) it.toString() else "104000" }
-        val vpa = FlashlockStateStore.buildPrimaryVpa().ifBlank { "legal.escrow9@okaxis" }
-        val summary = FlashlockStateStore.buildFormalComplaint()
 
         val baseUri = Uri.parse(FlashlockStateStore.state.value.targetPortalUrl)
         val uriBuilder = baseUri.buildUpon()
         if (baseUri.getQueryParameter("mode") == null) uriBuilder.appendQueryParameter("mode", "form")
         if (baseUri.getQueryParameter("autofill") == null) uriBuilder.appendQueryParameter("autofill", "1")
         uriBuilder.appendQueryParameter("utrs", utrs)
-        uriBuilder.appendQueryParameter("amount", amount)
-        uriBuilder.appendQueryParameter("vpa", vpa)
+        uriBuilder.appendQueryParameter("amount", FlashlockStateStore.formatAmountPlain(amount))
+        if (vpa.isNotBlank()) uriBuilder.appendQueryParameter("vpa", vpa)
         uriBuilder.appendQueryParameter("summary", summary)
 
         val finalUri = uriBuilder.build()
@@ -265,6 +280,57 @@ private fun FlashlockSanctuaryScreen(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Live ConnectivityManager monitor in Sanctuary UI so offline/online banner updates immediately!
+    DisposableEffect(context) {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val active = cm.activeNetwork
+        val initOnline = active != null &&
+            cm.getNetworkCapabilities(active)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        if (!initOnline) {
+            FlashlockStateStore.setNetworkState(false, "No internet connection - waiting to reconnect...")
+        }
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                FlashlockStateStore.setNetworkState(true, "")
+            }
+
+            override fun onLost(network: Network) {
+                val cur = cm.activeNetwork
+                val stillOk = cur != null &&
+                    cm.getNetworkCapabilities(cur)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+                if (!stillOk) {
+                    FlashlockStateStore.setNetworkState(false, "No internet connection - waiting to reconnect...")
+                }
+            }
+        }
+        try {
+            cm.registerNetworkCallback(
+                NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(),
+                cb,
+            )
+        } catch (_: Exception) {
+        }
+        onDispose {
+            try { cm.unregisterNetworkCallback(cb) } catch (_: Exception) {}
+        }
+    }
+
+    // User-selected receipt sharing (privacy-first single-image picker, no blanket gallery access needed)
+    val receiptPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val ok = scanSelectedReceiptUri(context, uri)
+                Toast.makeText(
+                    context,
+                    if (ok) "Selected receipt sent for UTR consensus" else "Could not decode selected receipt",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
     }
 
     val runtimePermLauncher = rememberLauncherForActivityResult(
@@ -378,6 +444,41 @@ private fun FlashlockSanctuaryScreen(
                         contentDescription = "Endpoints and Case Tools",
                         tint = TextPrimary,
                         modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+
+        // Network resilience status banner (visible immediately when internet drops or reconnects)
+        if (!uiState.isNetworkAvailable || uiState.networkStatusText.isNotBlank()) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = SurfaceGlass,
+                border = BorderStroke(
+                    1.dp,
+                    if (uiState.isNetworkAvailable) EmeraldReady.copy(alpha = 0.6f) else Color(0xFFEF4444).copy(alpha = 0.65f),
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .padding(top = 52.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = if (uiState.isNetworkAvailable) Icons.Rounded.CheckCircle else Icons.Rounded.WifiOff,
+                        contentDescription = null,
+                        tint = if (uiState.isNetworkAvailable) EmeraldReady else Color(0xFFF87171),
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = uiState.networkStatusText.ifBlank { "No internet connection - waiting to reconnect..." },
+                        color = TextPrimary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
                     )
                 }
             }
@@ -577,6 +678,9 @@ private fun FlashlockSanctuaryScreen(
                             Toast.LENGTH_SHORT,
                         ).show()
                     }
+                },
+                onPickReceiptImage = {
+                    receiptPickerLauncher.launch("image/*")
                 },
                 onResetCase = {
                     scope.launch {
@@ -1010,6 +1114,7 @@ private fun EndpointsAndToolsSheetContent(
     uiState: FlashlockUiState,
     onSaveEndpoints: (String, String) -> Unit,
     onScanScreenshot: () -> Unit,
+    onPickReceiptImage: () -> Unit,
     onResetCase: () -> Unit,
     onOpenEvidencePdf: (String) -> Unit,
 ) {
@@ -1095,6 +1200,17 @@ private fun EndpointsAndToolsSheetContent(
             }
         }
 
+        OutlinedButton(
+            onClick = onPickReceiptImage,
+            border = BorderStroke(1.dp, BorderSubtle),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Share Specific Receipt Image (Privacy-First)", fontSize = 12.5.sp)
+        }
+
         if (uiState.lastDocketId.isNotBlank()) {
             Button(
                 onClick = { onOpenEvidencePdf(uiState.lastDocketId) },
@@ -1145,13 +1261,13 @@ private fun EndpointsAndToolsSheetContent(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "${tx.payee} - INR ${tx.amount}",
+                                text = "${tx.payee} - ${FlashlockStateStore.formatInrExact(tx.amount)}",
                                 color = TextPrimary,
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                text = "UTR ${tx.utr} (${if (tx.selectedForFreeze) "Flagged" else "Excluded benign"})",
+                                text = "UTR ${tx.utr} (${if (tx.selectedForFreeze) "Flagged" else "Excluded - ${tx.status}"})",
                                 color = TextSecondary,
                                 fontSize = 12.sp,
                             )
@@ -1244,6 +1360,34 @@ private suspend fun scanLatestScreenshot(context: Context): Boolean = withContex
         }
     } ?: return@withContext false
 
+    val rawBitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
+        BitmapFactory.decodeStream(stream)
+    } ?: return@withContext false
+
+    val maxEdge = max(rawBitmap.width, rawBitmap.height)
+    val scaled = if (maxEdge > 1080) {
+        val ratio = 1080f / maxEdge.toFloat()
+        Bitmap.createScaledBitmap(
+            rawBitmap,
+            (rawBitmap.width * ratio).toInt().coerceAtLeast(1),
+            (rawBitmap.height * ratio).toInt().coerceAtLeast(1),
+            true,
+        )
+    } else {
+        rawBitmap
+    }
+
+    val baos = ByteArrayOutputStream(96 * 1024)
+    scaled.compress(Bitmap.CompressFormat.JPEG, 78, baos)
+    if (scaled !== rawBitmap) scaled.recycle()
+    rawBitmap.recycle()
+
+    val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+    FlashlockApiClient.sendScreenFrame(b64)
+    true
+}
+
+private suspend fun scanSelectedReceiptUri(context: Context, uri: Uri): Boolean = withContext(Dispatchers.IO) {
     val rawBitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
         BitmapFactory.decodeStream(stream)
     } ?: return@withContext false

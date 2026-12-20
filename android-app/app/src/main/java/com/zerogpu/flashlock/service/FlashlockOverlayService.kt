@@ -231,16 +231,60 @@ class FlashlockOverlayService : Service() {
                     docketOverride = docketId,
                 )
             },
-            onOpenAppRequested = { appName ->
-                openSupportingApp(appName)
+            onOpenAppRequested = { actionId, appName ->
+                val ok = openSupportingApp(appName)
+                liveVoiceClient?.sendActionResult(
+                    actionId = actionId,
+                    action = "open_app",
+                    success = ok,
+                    reason = if (ok) "Opened $appName" else "App $appName is not installed on this device",
+                )
             },
-            onClickOnScreenRequested = { buttonText ->
-                val ok = FlashlockAccessibilityService.clickOnScreenByText(buttonText)
-                Log.i(TAG, "click_on_screen('$buttonText') -> $ok")
+            onOpenUrlRequested = { actionId, url ->
+                val ok = openUrlInChrome(url)
+                liveVoiceClient?.sendActionResult(
+                    actionId = actionId,
+                    action = "open_url",
+                    success = ok,
+                    reason = if (ok) "Opened $url in Chrome" else "Could not open $url in browser",
+                )
             },
-            onScrollScreenRequested = { direction ->
-                val ok = FlashlockAccessibilityService.scrollScreen(direction)
-                Log.i(TAG, "scroll_screen('$direction') -> $ok")
+            onFillFieldRequested = { actionId, fieldLabel, value ->
+                FlashlockAccessibilityService.fillFieldVerified(fieldLabel, value) { outcome ->
+                    Log.i(TAG, "fill_field('$fieldLabel', '$value') -> ${outcome.success}: ${outcome.reason}")
+                    liveVoiceClient?.sendActionResult(
+                        actionId = actionId,
+                        action = "fill_field",
+                        success = outcome.success,
+                        reason = outcome.reason,
+                        verifiedValue = outcome.verifiedValue,
+                        screenAfter = outcome.screenAfter,
+                    )
+                }
+            },
+            onClickOnScreenRequested = { actionId, buttonText ->
+                FlashlockAccessibilityService.clickOnScreenVerified(buttonText) { outcome ->
+                    Log.i(TAG, "click_on_screen('$buttonText') -> ${outcome.success}: ${outcome.reason}")
+                    liveVoiceClient?.sendActionResult(
+                        actionId = actionId,
+                        action = "click_on_screen",
+                        success = outcome.success,
+                        reason = outcome.reason,
+                        screenAfter = outcome.screenAfter,
+                    )
+                }
+            },
+            onScrollScreenRequested = { actionId, direction ->
+                FlashlockAccessibilityService.scrollScreenVerified(direction) { outcome ->
+                    Log.i(TAG, "scroll_screen('$direction') -> ${outcome.success}: ${outcome.reason}")
+                    liveVoiceClient?.sendActionResult(
+                        actionId = actionId,
+                        action = "scroll_screen",
+                        success = outcome.success,
+                        reason = outcome.reason,
+                        screenAfter = outcome.screenAfter,
+                    )
+                }
             },
         ).also { it.start() }
     }
@@ -624,76 +668,84 @@ class FlashlockOverlayService : Service() {
 
     /**
      * Locks UTR extraction, syncs evidence packet to backend asynchronously, builds the
-     * 11-field auto-fill portal URL, and launches Chrome cleanly (without touching URL bar!).
+     * 11-field auto-fill portal URL using ONLY real verified captured transactions (NEVER
+     * fabricating hardcoded demo numbers!), and launches Chrome cleanly.
      */
     fun triggerFreezeAndOpenPortal(summary: String, docketOverride: String = "") {
         val now = System.currentTimeMillis()
         if (now - lastPortalLaunchMs < 2000L) return
-        lastPortalLaunchMs = now
-
-        if (docketOverride.isNotBlank()) {
-            FlashlockStateStore.setLastDocketId(docketOverride)
-        }
-        FlashlockStateStore.setFrozenLocked(true)
-        // NEVER arm Accessibility ACTION_SET_TEXT when opening our URL-driven auto-fill portal!
-        FlashlockStateStore.setAutofillArmed(false, "Portal auto-fill launched via URL")
-
-        serviceScope.launch(Dispatchers.IO) {
-            FlashlockApiClient.pushFreezePacketToBackend(summary)
-        }
 
         val capturedUtrs = FlashlockStateStore.buildUtrCsv()
         val capturedAmount = FlashlockStateStore.buildTotalDisputedAmount()
         val capturedVpa = FlashlockStateStore.buildPrimaryVpa()
         val complaintText = FlashlockStateStore.buildFormalComplaint()
 
-        // Fall back to synced deterministic demo UTRs if freeze was triggered before FlowPay opened
-        val finalUtrs = capturedUtrs.ifBlank { "635414079912, 635414081144" }
-        val finalAmount = if (capturedAmount > 0L) capturedAmount.toString() else "104000"
-        val finalVpa = capturedVpa.ifBlank { "legal.escrow9@okaxis" }
+        if (capturedUtrs.isBlank() || capturedAmount <= 0.0) {
+            Log.w(TAG, "Freeze requested before any verified transactions were captured - refusing fake fallback")
+            FlashlockStateStore.appendAiTranscript(
+                "No suspicious transfer captured yet. Open FlowPay or Messages first so I can read the 12-digit transaction number.",
+                reset = true,
+            )
+            return
+        }
+
+        lastPortalLaunchMs = now
+        if (docketOverride.isNotBlank()) {
+            FlashlockStateStore.setLastDocketId(docketOverride)
+        }
+        FlashlockStateStore.setFrozenLocked(true)
+        FlashlockStateStore.setAutofillArmed(false, "Portal auto-fill launched via URL")
+
+        serviceScope.launch(Dispatchers.IO) {
+            FlashlockApiClient.pushFreezePacketToBackend(summary)
+        }
 
         val rawPortalBase = FlashlockStateStore.state.value.targetPortalUrl
         val baseUri = Uri.parse(rawPortalBase)
         val builder = baseUri.buildUpon()
-        if (baseUri.getQueryParameter("mode") == null) {
-            builder.appendQueryParameter("mode", "form")
-        }
-        if (baseUri.getQueryParameter("autofill") == null) {
-            builder.appendQueryParameter("autofill", "1")
-        }
-        builder.appendQueryParameter("utrs", finalUtrs)
-        builder.appendQueryParameter("amount", finalAmount)
-        builder.appendQueryParameter("vpa", finalVpa)
+        if (baseUri.getQueryParameter("mode") == null) builder.appendQueryParameter("mode", "form")
+        if (baseUri.getQueryParameter("autofill") == null) builder.appendQueryParameter("autofill", "1")
+        builder.appendQueryParameter("utrs", capturedUtrs)
+        builder.appendQueryParameter("amount", FlashlockStateStore.formatAmountPlain(capturedAmount))
+        if (capturedVpa.isNotBlank()) builder.appendQueryParameter("vpa", capturedVpa)
         builder.appendQueryParameter("summary", complaintText)
         val docket = FlashlockStateStore.state.value.lastDocketId
-        if (docket.isNotBlank()) {
-            builder.appendQueryParameter("docket", docket)
-        }
+        if (docket.isNotBlank()) builder.appendQueryParameter("docket", docket)
 
         val finalUri = builder.build()
         Log.i(TAG, "Launching Cyber Crime Portal Replica: $finalUri")
+        openUrlInChrome(finalUri.toString())
+    }
 
+    private fun openUrlInChrome(rawUrl: String): Boolean {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return false
+        val uri = Uri.parse(if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) trimmed else "https://$trimmed")
         collapseToOrb()
 
-        val chromeIntent = Intent(Intent.ACTION_VIEW, finalUri).apply {
+        val chromeIntent = Intent(Intent.ACTION_VIEW, uri).apply {
             setPackage("com.android.chrome")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
-        try {
+        return try {
             startActivity(chromeIntent)
+            true
         } catch (_: Exception) {
-            val genericBrowserIntent = Intent(Intent.ACTION_VIEW, finalUri).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            }
             try {
-                startActivity(genericBrowserIntent)
+                startActivity(
+                    Intent(Intent.ACTION_VIEW, uri).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    },
+                )
+                true
             } catch (e: Exception) {
-                Log.e(TAG, "No browser available to open portal: ${e.message}")
+                Log.e(TAG, "No browser available to open $uri: ${e.message}")
+                false
             }
         }
     }
 
-    private fun openSupportingApp(appName: String) {
+    private fun openSupportingApp(appName: String): Boolean {
         val norm = appName.trim().lowercase()
         val targetPkg = if (norm.contains("mess") || norm.contains("sms")) {
             "com.zerogpu.flashlock.messages"
@@ -706,15 +758,18 @@ class FlashlockOverlayService : Service() {
         val launchIntent = packageManager.getLaunchIntentForPackage(targetPkg)?.apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
-        if (launchIntent != null) {
+        return if (launchIntent != null) {
             try {
                 startActivity(launchIntent)
                 Log.i(TAG, "Launched supporting app: $targetPkg")
+                true
             } catch (e: Exception) {
                 Log.e(TAG, "Failed launching $targetPkg: ${e.message}")
+                false
             }
         } else {
             Log.w(TAG, "Package $targetPkg not installed on device")
+            false
         }
     }
 
@@ -751,15 +806,19 @@ class FlashlockOverlayService : Service() {
                     strokeColor = Color.parseColor("#2E374B"),
                 )
 
-                // Update captions (3.8s auto-hide in collapsed mode; live italic card in dock mode)
-                val caption = st.aiTranscript.trim()
-                if (caption.isNotEmpty() && caption != lastShownAiTranscript) {
-                    lastShownAiTranscript = caption
-                    dockCaptionText?.text = caption
+                // Show immediate network disconnect / reconnect notice in floating caption card
+                val displayCaption = if (!st.isNetworkAvailable || st.networkStatusText.isNotBlank()) {
+                    st.networkStatusText.ifBlank { "No internet connection - waiting to reconnect..." }
+                } else {
+                    st.aiTranscript.trim()
+                }
+                if (displayCaption.isNotEmpty() && displayCaption != lastShownAiTranscript) {
+                    lastShownAiTranscript = displayCaption
+                    dockCaptionText?.text = displayCaption
                     dockCaptionCard?.visibility = View.VISIBLE
 
                     if (!isDockExpanded) {
-                        collapsedCaptionText?.text = caption
+                        collapsedCaptionText?.text = displayCaption
                         captionRoot?.let { card ->
                             if (card.visibility != View.VISIBLE) {
                                 card.visibility = View.VISIBLE
@@ -768,28 +827,36 @@ class FlashlockOverlayService : Service() {
                             card.animate().alpha(1f).setDuration(180L).start()
                         }
                         mainHandler.removeCallbacks(hideCollapsedCaptionRunnable)
-                        mainHandler.postDelayed(hideCollapsedCaptionRunnable, CAPTION_FADE_MS)
+                        if (st.isNetworkAvailable) {
+                            mainHandler.postDelayed(hideCollapsedCaptionRunnable, CAPTION_FADE_MS)
+                        }
                     }
-                } else if (caption.isEmpty()) {
+                } else if (displayCaption.isEmpty()) {
                     dockCaptionCard?.visibility = View.GONE
                 }
 
-                // Non-interrupting silent context updates to Gemini 4 Live
+                // Non-interrupting silent context updates + backend transaction sync for conversational memory
                 if (st.liveVoiceConnected) {
-                    val selected = st.transactions.filter { it.selectedForFreeze }
-                    val utrSig = selected.joinToString(",") { "${it.utr}:${it.amount}" }
+                    val allTxs = st.transactions
+                    val utrSig = allTxs.joinToString(",") { "${it.utr}:${it.amount}:${it.selectedForFreeze}:${it.status}" }
                     val now = System.currentTimeMillis()
 
                     if (utrSig.isNotEmpty() && utrSig != lastSentUtrSignature) {
                         lastSentUtrSignature = utrSig
                         lastContextSentMs = now
-                        val txDesc = selected.joinToString("; ") {
-                            "12-digit Tx ${it.utr} = INR ${it.amount} to ${it.payee} (${it.vpa}) [${it.timestamp}]"
+                        // Sync captured transfers to backend EvidenceReconciler so voice corrections work instantly!
+                        serviceScope.launch(Dispatchers.IO) {
+                            FlashlockApiClient.syncLocalTransactionsToBackend()
                         }
-                        val benignCount = st.transactions.count { !it.selectedForFreeze }
+                        val selected = allTxs.filter { it.selectedForFreeze }
+                        val txDesc = selected.joinToString("; ") {
+                            "12-digit Tx ${it.utr} = ${FlashlockStateStore.formatInrExact(it.amount)} to ${it.payee} (${it.vpa}) [${it.timestamp}, ${it.status}]"
+                        }
+                        val excludedCount = allTxs.count { !it.selectedForFreeze }
+                        val totalFmt = FlashlockStateStore.formatInrExact(FlashlockStateStore.buildTotalDisputedAmount())
                         liveVoiceClient?.sendSilentContext(
-                            "Verified suspicious transfers on phone: $txDesc " +
-                                "(Excluded $benignCount small daily spends). Screen: ${st.visibleScreenSummary.take(360)}",
+                            "Reconciled suspicious transfers (${selected.size}, total $totalFmt): $txDesc " +
+                                "(Excluded $excludedCount benign/non-actionable transfers). Screen: ${st.visibleScreenSummary.take(400)}",
                         )
                     } else if (st.visibleScreenSummary.isNotBlank() &&
                         st.visibleScreenSummary != lastSentScreenSummary &&

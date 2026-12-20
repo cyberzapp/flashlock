@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -12,6 +13,10 @@ import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -19,6 +24,7 @@ import android.util.Base64
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.zerogpu.flashlock.data.FlashlockStateStore
+import com.zerogpu.flashlock.data.PrivacyRedactor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -34,16 +40,19 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import kotlin.math.sqrt
 
 class LiveVoiceClient(
     private val context: Context,
-    private val onFreezeExecuted: (String) -> Unit,
-    private val onOpenAppRequested: (String) -> Unit,
-    private val onClickOnScreenRequested: (String) -> Unit,
-    private val onScrollScreenRequested: (String) -> Unit,
+    private val onFreezeExecuted: (docketId: String) -> Unit,
+    private val onOpenAppRequested: (actionId: String, appName: String) -> Unit,
+    private val onOpenUrlRequested: (actionId: String, url: String) -> Unit,
+    private val onFillFieldRequested: (actionId: String, fieldLabel: String, value: String) -> Unit,
+    private val onClickOnScreenRequested: (actionId: String, buttonText: String) -> Unit,
+    private val onScrollScreenRequested: (actionId: String, direction: String) -> Unit,
 ) {
     companion object {
         private const val TAG = "LiveVoiceClient"
@@ -52,10 +61,11 @@ class LiveVoiceClient(
         private const val MIC_CHUNK_BYTES = 2560 // 80 ms @ 16kHz PCM16 mono
         private const val ECHO_TAIL_MS = 180L
         private const val BARGE_IN_RMS_THRESHOLD = 0.085f
-        private const val MAX_RECONNECT_ATTEMPTS = 4
+        private const val MAX_RECONNECT_ATTEMPTS = 6
     }
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -83,6 +93,9 @@ class LiveVoiceClient(
     @Volatile
     private var reconnectAttempts = 0
 
+    @Volatile
+    private var networkAvailable = true
+
     private var playbackChannel = Channel<ByteArray>(capacity = 512)
     private var playbackJob: Job? = null
     private var micJob: Job? = null
@@ -95,6 +108,59 @@ class LiveVoiceClient(
     private var echoCanceler: AcousticEchoCanceler? = null
     private var noiseSuppressor: NoiseSuppressor? = null
 
+    // Hot-plug Bluetooth / wired headphone routing listener
+    private val audioDeviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            if (isRunning) applySmartAudioRoute()
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            if (isRunning) applySmartAudioRoute()
+        }
+    }
+
+    // Real-time network connect/disconnect monitor
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            val wasOffline = !networkAvailable
+            networkAvailable = true
+            if (wasOffline) {
+                Log.i(TAG, "Internet connection restored - reconnecting live voice")
+                FlashlockStateStore.setNetworkState(true, "Internet restored - reconnecting...")
+                reconnectAttempts = 0
+                if (isRunning && !FlashlockStateStore.state.value.liveVoiceConnected) {
+                    connectWebSocket()
+                }
+            } else {
+                FlashlockStateStore.setNetworkState(true, "")
+            }
+        }
+
+        override fun onLost(network: Network) {
+            val stillOnline = hasValidatedInternet()
+            if (!stillOnline) {
+                networkAvailable = false
+                Log.w(TAG, "Internet connection lost")
+                FlashlockStateStore.setNetworkState(false, "No internet connection - waiting to reconnect...")
+                FlashlockStateStore.setLiveVoiceConnected(false, "No internet connection")
+                reconnectJob?.cancel()
+            }
+        }
+
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+            val ok = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            if (ok && !networkAvailable) {
+                networkAvailable = true
+                FlashlockStateStore.setNetworkState(true, "Internet restored - reconnecting...")
+                reconnectAttempts = 0
+                if (isRunning && !FlashlockStateStore.state.value.liveVoiceConnected) {
+                    connectWebSocket()
+                }
+            }
+        }
+    }
+
     fun start() {
         if (isRunning) return
         isRunning = true
@@ -102,15 +168,53 @@ class LiveVoiceClient(
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         playbackChannel = Channel(capacity = 512)
 
-        configureLoudspeakerCommunicationAudio()
+        registerNetworkMonitor()
+        configureSmartCommunicationAudio()
         startPlaybackWorker()
         connectWebSocket()
     }
 
+    private fun registerNetworkMonitor() {
+        networkAvailable = hasValidatedInternet()
+        if (!networkAvailable) {
+            FlashlockStateStore.setNetworkState(false, "No internet connection - waiting to reconnect...")
+        } else {
+            FlashlockStateStore.setNetworkState(true, "")
+        }
+        try {
+            val req = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            connectivityManager.registerNetworkCallback(req, networkCallback)
+        } catch (e: Exception) {
+            Log.w(TAG, "NetworkCallback register warning: ${e.message}")
+        }
+    }
+
+    private fun hasValidatedInternet(): Boolean {
+        return try {
+            val active = connectivityManager.activeNetwork ?: return false
+            val caps = connectivityManager.getNetworkCapabilities(active) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (_: Exception) {
+            true
+        }
+    }
+
     private fun connectWebSocket() {
         if (!isRunning) return
+        val baseUrl = FlashlockStateStore.state.value.backendBaseUrl
+        val isLocalTunnel = baseUrl.contains("127.0.0.1") || baseUrl.contains("localhost")
+        if (!networkAvailable && !isLocalTunnel) {
+            FlashlockStateStore.setLiveStatus("No internet connection")
+            return
+        }
+
         scope.launch {
-            val baseUrl = FlashlockStateStore.state.value.backendBaseUrl
+            try {
+                webSocket?.cancel()
+            } catch (_: Exception) {
+            }
             val sid = FlashlockApiClient.ensureSessionSync(baseUrl)
             val wsUrl = toWebSocketBase(baseUrl) + "/ws/live/$sid"
             Log.i(TAG, "Connecting Gemini 4 Live WebSocket: $wsUrl")
@@ -123,6 +227,7 @@ class LiveVoiceClient(
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     Log.i(TAG, "Live WebSocket opened")
                     reconnectAttempts = 0
+                    FlashlockStateStore.setNetworkState(true, "")
                     FlashlockStateStore.setLiveVoiceConnected(true, "Connected")
                     startMicCapture()
                 }
@@ -133,14 +238,21 @@ class LiveVoiceClient(
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                     Log.e(TAG, "Live WebSocket failure: ${t.message}")
-                    FlashlockStateStore.setLiveVoiceConnected(false, "Reconnecting...")
-                    scheduleAutoReconnect()
+                    val offline = !hasValidatedInternet()
+                    if (offline) {
+                        networkAvailable = false
+                        FlashlockStateStore.setNetworkState(false, "No internet connection - waiting to reconnect...")
+                        FlashlockStateStore.setLiveVoiceConnected(false, "No internet connection")
+                    } else {
+                        FlashlockStateStore.setLiveVoiceConnected(false, "Reconnecting...")
+                        scheduleAutoReconnect()
+                    }
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     Log.i(TAG, "Live WebSocket closed ($code): $reason")
                     FlashlockStateStore.setLiveVoiceConnected(false, "Disconnected")
-                    if (isRunning && code != 1000) {
+                    if (isRunning && code != 1000 && networkAvailable) {
                         scheduleAutoReconnect()
                     }
                 }
@@ -149,9 +261,9 @@ class LiveVoiceClient(
     }
 
     private fun scheduleAutoReconnect() {
-        if (!isRunning) return
+        if (!isRunning || !networkAvailable) return
         if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
-            FlashlockStateStore.setLiveStatus("Backend offline (check adb reverse)")
+            FlashlockStateStore.setLiveStatus("Backend unreachable - check server or network")
             return
         }
         reconnectAttempts += 1
@@ -161,7 +273,7 @@ class LiveVoiceClient(
         reconnectJob = scope.launch {
             Log.i(TAG, "Scheduling Live WebSocket auto-reconnect #$attempt in ${backoffMs}ms")
             delay(backoffMs)
-            if (isActive && isRunning) {
+            if (isActive && isRunning && networkAvailable) {
                 connectWebSocket()
             }
         }
@@ -173,6 +285,15 @@ class LiveVoiceClient(
 
         reconnectJob?.cancel()
         reconnectJob = null
+
+        try {
+            connectivityManager.unregisterNetworkCallback(networkCallback)
+        } catch (_: Exception) {
+        }
+        try {
+            audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
+        } catch (_: Exception) {
+        }
 
         try {
             webSocket?.close(1000, "Session ended")
@@ -192,6 +313,7 @@ class LiveVoiceClient(
 
         FlashlockStateStore.setAudioLevels(0f, 0f)
         FlashlockStateStore.setLiveVoiceConnected(false, "Idle")
+        FlashlockStateStore.setNetworkState(hasValidatedInternet(), "")
         scope.cancel()
     }
 
@@ -207,7 +329,7 @@ class LiveVoiceClient(
 
     fun sendSilentContext(message: String) {
         val ws = webSocket ?: return
-        val clean = message.trim()
+        val clean = PrivacyRedactor.redact(message.trim())
         if (!isRunning || clean.isEmpty()) return
         val msg = JSONObject()
             .put("type", "context")
@@ -216,33 +338,100 @@ class LiveVoiceClient(
         ws.send(msg)
     }
 
-    fun sendUserText(text: String) {
+    fun sendActionResult(
+        actionId: String,
+        action: String,
+        success: Boolean,
+        reason: String,
+        verifiedValue: String? = null,
+        screenAfter: String? = null,
+    ) {
         val ws = webSocket ?: return
-        val clean = text.trim()
-        if (!isRunning || clean.isEmpty()) return
-        val msg = JSONObject()
-            .put("type", "text")
-            .put("text", clean)
-            .toString()
-        ws.send(msg)
+        if (!isRunning || actionId.isBlank()) return
+        val obj = JSONObject()
+            .put("type", "action_result")
+            .put("action_id", actionId)
+            .put("action", action)
+            .put("success", success)
+            .put("reason", reason)
+        if (verifiedValue != null) obj.put("verified_value", verifiedValue)
+        if (!screenAfter.isNullOrBlank()) obj.put("screen_after", PrivacyRedactor.redact(screenAfter).take(450))
+        ws.send(obj.toString())
     }
 
-    private fun configureLoudspeakerCommunicationAudio() {
+    /**
+     * Smart Audio Routing (Bluetooth & Wired Headphone Friendly!):
+     * - If Bluetooth headphones (SCO / BLE / A2DP) or wired/USB headset are connected, routes
+     *   audio to the connected headset instead of forcing loudspeaker!
+     * - Only routes to TYPE_BUILTIN_SPEAKER when NO headphones/Bluetooth audio are connected.
+     */
+    private fun configureSmartCommunicationAudio() {
         try {
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            audioManager.registerAudioDeviceCallback(audioDeviceCallback, mainHandler)
+            applySmartAudioRoute()
+        } catch (e: Exception) {
+            Log.w(TAG, "Smart audio routing warning: ${e.message}")
+        }
+    }
+
+    private fun applySmartAudioRoute() {
+        try {
+            val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            val hasBluetoothA2dpOrSco = outputs.any { d ->
+                d.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    d.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && d.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+            }
+            val hasWiredOrUsb = outputs.any { d ->
+                d.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    d.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                    d.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                    d.type == AudioDeviceInfo.TYPE_USB_DEVICE
+            }
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val speaker = audioManager.availableCommunicationDevices.firstOrNull {
-                    it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                val commDevices = audioManager.availableCommunicationDevices
+                val preferredHeadset = commDevices.firstOrNull { d ->
+                    d.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                        d.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        d.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                        d.type == AudioDeviceInfo.TYPE_USB_HEADSET
                 }
-                if (speaker != null) {
-                    audioManager.setCommunicationDevice(speaker)
+                when {
+                    preferredHeadset != null -> {
+                        audioManager.setCommunicationDevice(preferredHeadset)
+                        Log.i(TAG, "Audio routed to connected headset/Bluetooth: type=${preferredHeadset.type}")
+                    }
+                    hasBluetoothA2dpOrSco || hasWiredOrUsb -> {
+                        // Respect OS default Bluetooth A2DP / wired headphone route (do NOT force loudspeaker!)
+                        audioManager.clearCommunicationDevice()
+                        Log.i(TAG, "Audio following system default Bluetooth/wired headphone route")
+                    }
+                    else -> {
+                        val speaker = commDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                        if (speaker != null) {
+                            audioManager.setCommunicationDevice(speaker)
+                            Log.i(TAG, "No headset connected - audio routed to built-in speaker")
+                        }
+                    }
                 }
             } else {
                 @Suppress("DEPRECATION")
-                audioManager.isSpeakerphoneOn = true
+                if (hasBluetoothA2dpOrSco) {
+                    audioManager.isSpeakerphoneOn = false
+                    if (audioManager.isBluetoothScoAvailableOffCall) {
+                        audioManager.startBluetoothSco()
+                        audioManager.isBluetoothScoOn = true
+                    }
+                } else if (hasWiredOrUsb) {
+                    audioManager.isSpeakerphoneOn = false
+                } else {
+                    audioManager.isSpeakerphoneOn = true
+                }
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Loudspeaker routing warning: ${e.message}")
+            Log.w(TAG, "applySmartAudioRoute warning: ${e.message}")
         }
     }
 
@@ -252,7 +441,13 @@ class LiveVoiceClient(
                 audioManager.clearCommunicationDevice()
             } else {
                 @Suppress("DEPRECATION")
-                audioManager.isSpeakerphoneOn = false
+                run {
+                    if (audioManager.isBluetoothScoOn) {
+                        audioManager.isBluetoothScoOn = false
+                        audioManager.stopBluetoothSco()
+                    }
+                    audioManager.isSpeakerphoneOn = false
+                }
             }
             audioManager.mode = AudioManager.MODE_NORMAL
         } catch (_: Exception) {
@@ -372,14 +567,10 @@ class LiveVoiceClient(
 
         try {
             if (AcousticEchoCanceler.isAvailable()) {
-                echoCanceler = AcousticEchoCanceler.create(record.audioSessionId)?.apply {
-                    enabled = true
-                }
+                echoCanceler = AcousticEchoCanceler.create(record.audioSessionId)?.apply { enabled = true }
             }
             if (NoiseSuppressor.isAvailable()) {
-                noiseSuppressor = NoiseSuppressor.create(record.audioSessionId)?.apply {
-                    enabled = true
-                }
+                noiseSuppressor = NoiseSuppressor.create(record.audioSessionId)?.apply { enabled = true }
             }
         } catch (e: Exception) {
             Log.w(TAG, "Hardware AEC/NS attach warning: ${e.message}")
@@ -409,7 +600,6 @@ class LiveVoiceClient(
                 val rms = computePcm16Rms(buffer, readBytes)
                 FlashlockStateStore.setAudioLevels(userLevel = (rms * 4.5f).coerceIn(0f, 1f))
 
-                // Exact non-drifting echo gate: active ONLY during AudioTrack.write + fixed 180ms tail.
                 val now = System.currentTimeMillis()
                 val speakerActive = isPlayingAudio || (now - lastPlaybackFinishedMs < ECHO_TAIL_MS)
                 val outBytes = if (speakerActive && rms < BARGE_IN_RMS_THRESHOLD) {
@@ -437,9 +627,7 @@ class LiveVoiceClient(
                     val dataB64 = obj.optString("data", "")
                     if (dataB64.isNotEmpty()) {
                         val pcm = Base64.decode(dataB64, Base64.DEFAULT)
-                        if (pcm.isNotEmpty()) {
-                            playbackChannel.trySend(pcm)
-                        }
+                        if (pcm.isNotEmpty()) playbackChannel.trySend(pcm)
                     }
                 }
 
@@ -454,9 +642,7 @@ class LiveVoiceClient(
 
                 "user_transcript" -> {
                     val txt = obj.optString("text", "")
-                    if (txt.isNotBlank()) {
-                        FlashlockStateStore.setUserTranscript(txt)
-                    }
+                    if (txt.isNotBlank()) FlashlockStateStore.setUserTranscript(txt)
                 }
 
                 "ai_transcript" -> {
@@ -468,29 +654,49 @@ class LiveVoiceClient(
                     }
                 }
 
+                "state_synced" -> {
+                    val arr = obj.optJSONArray("transactions") ?: JSONArray()
+                    val synced = FlashlockApiClient.parseTransactionJsonArray(arr)
+                    if (synced.isNotEmpty()) {
+                        FlashlockStateStore.applyServerSyncedTransactions(synced)
+                    }
+                }
+
                 "freeze_executed" -> {
                     val docketId = obj.optString("docket_id", "")
-                    if (docketId.isNotBlank()) {
-                        FlashlockStateStore.setLastDocketId(docketId)
-                    }
+                    if (docketId.isNotBlank()) FlashlockStateStore.setLastDocketId(docketId)
                     mainHandler.post { onFreezeExecuted(docketId) }
                 }
 
                 "open_app" -> {
+                    val aid = obj.optString("action_id", "")
                     val appName = obj.optString("app_name", "flowpay")
-                    mainHandler.post { onOpenAppRequested(appName) }
+                    mainHandler.post { onOpenAppRequested(aid, appName) }
+                }
+
+                "open_url" -> {
+                    val aid = obj.optString("action_id", "")
+                    val url = obj.optString("url", "")
+                    mainHandler.post { onOpenUrlRequested(aid, url) }
+                }
+
+                "fill_field" -> {
+                    val aid = obj.optString("action_id", "")
+                    val fieldLabel = obj.optString("field_label", "")
+                    val value = obj.optString("value", "")
+                    mainHandler.post { onFillFieldRequested(aid, fieldLabel, value) }
                 }
 
                 "click_on_screen" -> {
+                    val aid = obj.optString("action_id", "")
                     val btnText = obj.optString("button_text", "")
-                    if (btnText.isNotBlank()) {
-                        mainHandler.post { onClickOnScreenRequested(btnText) }
-                    }
+                    mainHandler.post { onClickOnScreenRequested(aid, btnText) }
                 }
 
                 "scroll_screen" -> {
+                    val aid = obj.optString("action_id", "")
                     val dir = obj.optString("direction", "down")
-                    mainHandler.post { onScrollScreenRequested(dir) }
+                    mainHandler.post { onScrollScreenRequested(aid, dir) }
                 }
 
                 "error" -> {
@@ -519,27 +725,16 @@ class LiveVoiceClient(
     }
 
     private fun releaseMicHardware() {
-        try {
-            echoCanceler?.release()
-        } catch (_: Exception) {
-        }
+        try { echoCanceler?.release() } catch (_: Exception) {}
         echoCanceler = null
-
-        try {
-            noiseSuppressor?.release()
-        } catch (_: Exception) {
-        }
+        try { noiseSuppressor?.release() } catch (_: Exception) {}
         noiseSuppressor = null
-
         try {
             audioRecord?.let { r ->
-                if (r.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                    r.stop()
-                }
+                if (r.recordingState == AudioRecord.RECORDSTATE_RECORDING) r.stop()
                 r.release()
             }
-        } catch (_: Exception) {
-        }
+        } catch (_: Exception) {}
         audioRecord = null
     }
 
@@ -551,8 +746,7 @@ class LiveVoiceClient(
                     t.flush()
                     t.release()
                 }
-            } catch (_: Exception) {
-            }
+            } catch (_: Exception) {}
             audioTrack = null
         }
     }

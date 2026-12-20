@@ -1,17 +1,25 @@
 """
 Flashlock - FastAPI backend.
 
-REST + `/ws/live/{session_id}` (Gemini 4 Live bridge) + `/ws/receiver` (bank / police desk feed).
-Run:  ./.venv/bin/python -m uvicorn main:app --host 0.0.0.0 --port 8000
+REST + `/ws/live/{session_id}` (Gemini 4 Live bridge) + `/ws/receiver` + `/desk` (1930 Nodal Freeze Desk).
+Includes:
+  * Unified EvidenceReconciler per session (exact decimal INR, multi-app dedup, status/refund handling, conflicts)
+  * Conversational correction API (`POST /api/session/{id}/correct` + Gemini tool)
+  * Strict docket deduplication & complete receiver purge on `DELETE /api/session/{id}`
+  * Refusal to create blank/wrong PDFs before evidence arrives (HTTP 422)
+  * Automatic RAM TTL session deletion (privacy-first temporary evidence storage)
 """
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import time
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
@@ -32,35 +40,38 @@ from ai_pipeline import (  # noqa: E402
 )
 from live_voice import live_model_name, new_docket_id, run_live_voice_bridge  # noqa: E402
 from pdf_builder import build_evidence_pdf  # noqa: E402
-from utr_consensus import UTRConsensusTracker, format_utr_spaced, normalize_amount, normalize_utr  # noqa: E402
+from reconciliation import (  # noqa: E402
+    EvidenceReconciler,
+    format_inr_exact,
+    normalize_amount,
+    normalize_utr,
+    redact_sensitive_text,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("flashlock.main")
 
 IST = timezone(timedelta(hours=5, minutes=30))
-
-app = FastAPI(title="Flashlock Backend", version="1.0.0")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+SESSION_TTL_SECONDS = int(os.getenv("SESSION_TTL_SECONDS") or "1800")
 
 # ---------------------------------------------------------------------------
-# In-memory state (RAM only - wiped on DELETE /api/session/{id})
+# In-memory RAM-only state (wiped on DELETE /api/session/{id} or TTL expiry)
 # ---------------------------------------------------------------------------
 SESSIONS: Dict[str, Dict[str, Any]] = {}
 PDF_CACHE: Dict[str, bytes] = {}
-RECEIVER_PACKETS: List[Dict[str, Any]] = []
+RECEIVER_PACKETS: Dict[str, Dict[str, Any]] = {}  # Keyed by docket_id -> ZERO duplicates!
 RECEIVERS: Set[WebSocket] = set()
 
-# Synced deterministic demo dataset (identical to FlowPay & Messages).
 DEMO_DATASET = [
-    {"payee": "CBI Safe Verification", "vpa": "legal.escrow9@okaxis", "amount": 84500,
+    {"payee": "CBI Safe Verification", "vpa": "legal.escrow9@okaxis", "amount": 84500.0,
      "utr": "635414079912", "minutes_ago": 3, "bank_name": "HDFC **** 4821", "app_source": "AD-HDFCBK"},
-    {"payee": "Fast Settle Account", "vpa": "fast.settle22@ybl", "amount": 19500,
+    {"payee": "Fast Settle Account", "vpa": "fast.settle22@ybl", "amount": 19500.0,
      "utr": "635414081144", "minutes_ago": 9, "bank_name": "HDFC **** 4821", "app_source": "AD-HDFCBK"},
-    {"payee": "RBI Escrow Desk", "vpa": "rbi.verify.desk@okaxis", "amount": 24000,
+    {"payee": "RBI Escrow Desk", "vpa": "rbi.verify.desk@okaxis", "amount": 24000.0,
      "utr": "635414085509", "minutes_ago": 14, "bank_name": "SBI **** 7710", "app_source": "VK-SBIBNK"},
-    {"payee": "Kolkata Metro Rail", "vpa": "kmrc.ticket@okicici", "amount": 40,
+    {"payee": "Kolkata Metro Rail", "vpa": "kmrc.ticket@okicici", "amount": 40.0,
      "utr": "635414072210", "minutes_ago": 21, "bank_name": "HDFC **** 4821", "app_source": "AD-HDFCBK"},
-    {"payee": "Swiggy Instamart", "vpa": "swiggyupi@axisbank", "amount": 185,
+    {"payee": "Swiggy Instamart", "vpa": "swiggyupi@axisbank", "amount": 185.0,
      "utr": "635414068804", "minutes_ago": 46, "bank_name": "HDFC **** 4821", "app_source": "AD-HDFCBK"},
 ]
 DEMO_TRANSCRIPT = (
@@ -74,18 +85,26 @@ def _now_ist() -> datetime:
     return datetime.now(IST)
 
 
+def _touch_session(s: Dict[str, Any]) -> None:
+    now = time.time()
+    s["last_active_at"] = now
+    s["expires_at"] = now + SESSION_TTL_SECONDS
+
+
 def _new_session(session_id: Optional[str] = None) -> Dict[str, Any]:
     sid = session_id or uuid.uuid4().hex[:10]
+    now = time.time()
     SESSIONS[sid] = {
         "session_id": sid,
-        "created_at": time.time(),
-        "tracker": UTRConsensusTracker(),
+        "created_at": now,
+        "last_active_at": now,
+        "expires_at": now + SESSION_TTL_SECONDS,
+        "tracker": EvidenceReconciler(),
         "transcript": [],
         "coercion_clues": [],
         "images": [],
         "analysis": None,
         "dockets": [],
-        "phone_transactions": [],
         "summary": "",
     }
     return SESSIONS[sid]
@@ -97,20 +116,12 @@ def _get_session(session_id: str, create: bool = False) -> Dict[str, Any]:
         if create:
             return _new_session(session_id)
         raise HTTPException(status_code=404, detail="session not found")
+    _touch_session(s)
     return s
 
 
 def _session_transactions(s: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Merge consensus-tracked frames with phone-side transactions (phone flags win)."""
-    resolved = {t["utr"]: dict(t) for t in s["tracker"].resolved()}
-    for pt in s["phone_transactions"]:
-        utr = pt.get("utr")
-        if utr in resolved:
-            if pt.get("selected_for_freeze") is not None:
-                resolved[utr]["selected_for_freeze"] = pt["selected_for_freeze"]
-        elif utr:
-            resolved[utr] = dict(pt)
-    return sorted(resolved.values(), key=lambda t: t.get("amount") or 0, reverse=True)
+    return s["tracker"].resolved()
 
 
 def _transcript_text(s: Dict[str, Any]) -> str:
@@ -128,22 +139,99 @@ async def _broadcast(payload: Dict[str, Any]) -> None:
         RECEIVERS.discard(ws)
 
 
+async def purge_session_memory(session_id: str) -> Optional[Dict[str, Any]]:
+    """Completely wipe session, cached PDFs, and all associated receiver packets from RAM."""
+    s = SESSIONS.pop(session_id, None)
+    if s is None:
+        return None
+    wiped_pdfs = 0
+    dockets = list(s.get("dockets", []))
+    for docket in dockets:
+        if PDF_CACHE.pop(docket, None) is not None:
+            wiped_pdfs += 1
+
+    # Purge ALL receiver packets belonging to this session or its dockets
+    removed_dockets = [
+        d for d, p in list(RECEIVER_PACKETS.items())
+        if p.get("session_id") == session_id or d in dockets
+    ]
+    for d in removed_dockets:
+        RECEIVER_PACKETS.pop(d, None)
+
+    s["tracker"].reset()
+    s.clear()
+    if removed_dockets:
+        await _broadcast({"type": "SESSION_WIPED", "session_id": session_id, "dockets": removed_dockets})
+    return {
+        "wiped": True,
+        "session_id": session_id,
+        "pdfs_wiped": wiped_pdfs,
+        "receiver_packets_wiped": len(removed_dockets),
+    }
+
+
+async def _ttl_reaper_loop() -> None:
+    """Automatically delete expired temporary sessions & evidence from RAM."""
+    while True:
+        try:
+            await asyncio.sleep(60)
+            now = time.time()
+            expired = [sid for sid, s in list(SESSIONS.items()) if s.get("expires_at", now + 1) <= now]
+            for sid in expired:
+                await purge_session_memory(sid)
+                log.info("Auto-purged expired session %s from RAM (TTL)", sid)
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            log.exception("TTL reaper warning")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    reaper = asyncio.create_task(_ttl_reaper_loop())
+    try:
+        yield
+    finally:
+        reaper.cancel()
+
+
+app = FastAPI(title="Flashlock Backend", version="2.0.0", lifespan=lifespan)
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+
 async def freeze_session(session_id: str, summary: str = "", docket_id: Optional[str] = None) -> Dict[str, Any]:
-    """Analyse (if needed), build the < 5 MB evidence PDF and broadcast NEW_FREEZE_PACKET."""
+    """
+    Validate evidence -> analyze -> generate <5 MB Police PDF -> deduplicated receiver packet.
+    NEVER generates an empty/wrong PDF when zero suspicious transactions exist!
+    """
     s = _get_session(session_id, create=True)
     txs = _session_transactions(s)
+    if not txs:
+        raise HTTPException(
+            status_code=422,
+            detail="No verified transactions captured yet. Open your payment app or bank SMS before generating a freeze report.",
+        )
+
     if s["analysis"] is None or summary:
         s["analysis"] = await analyze_case_pipeline(_transcript_text(s), txs, s["coercion_clues"])
     analysis = s["analysis"]
+    flagged = analysis.get("flagged", [])
+    if not flagged:
+        raise HTTPException(
+            status_code=422,
+            detail="No suspicious transactions are currently selected for freezing. Include at least one transfer first.",
+        )
+
     docket = docket_id or new_docket_id()
     packet = {
         "docket_id": docket,
         "session_id": session_id,
         "created_at": _now_ist().strftime("%d %b %Y, %I:%M:%S %p IST"),
-        "summary": summary or analysis.get("summary") or s.get("summary") or "",
-        "flagged": analysis.get("flagged", []),
+        "summary": redact_sensitive_text(summary or analysis.get("summary") or s.get("summary") or ""),
+        "flagged": flagged,
         "pruned": analysis.get("pruned", []),
-        "total_amount": analysis.get("total_amount", 0),
+        "total_amount": analysis.get("total_amount", 0.0),
+        "total_amount_formatted": format_inr_exact(analysis.get("total_amount", 0.0)),
         "coercion_clues": analysis.get("coercion_clues", []),
         "legal_provisions": analysis.get("legal_provisions", []),
         "rbi_guidance": analysis.get("rbi_guidance", ""),
@@ -153,23 +241,28 @@ async def freeze_session(session_id: str, summary: str = "", docket_id: Optional
     }
     pdf = await asyncio.to_thread(build_evidence_pdf, packet)
     PDF_CACHE[docket] = pdf
-    s["dockets"].append(docket)
+    if docket not in s["dockets"]:
+        s["dockets"].append(docket)
+
+    existing_status = RECEIVER_PACKETS.get(docket, {}).get("status", "FREEZE_REQUESTED")
     public = {k: v for k, v in packet.items() if k != "images"}
     public.update({
         "pdf_url": f"/api/download/{docket}.pdf",
         "pdf_bytes": len(pdf),
-        "utrs": [t.get("utr") for t in packet["flagged"]],
-        "status": "FREEZE_REQUESTED",
+        "utrs": [t.get("utr") for t in flagged],
+        "status": existing_status,
         "engine": analysis.get("engine"),
     })
-    RECEIVER_PACKETS.append(public)
+    # Keyed by docket_id: submitting the same docket twice updates in-place (ZERO duplicate packets!)
+    RECEIVER_PACKETS[docket] = public
     await _broadcast({"type": "NEW_FREEZE_PACKET", "packet": public})
-    log.info("Freeze packet %s built (%d bytes, %d flagged)", docket, len(pdf), len(packet["flagged"]))
+    log.info("Freeze packet %s built (%d bytes, %d flagged, total=%s)",
+             docket, len(pdf), len(flagged), public["total_amount_formatted"])
     return public
 
 
 # ---------------------------------------------------------------------------
-# Models
+# Request Models
 # ---------------------------------------------------------------------------
 class ScanFrameRequest(BaseModel):
     image_base64: str
@@ -185,6 +278,7 @@ class PhoneTransaction(BaseModel):
     timestamp: Optional[str] = None
     bank_name: Optional[str] = None
     app_source: Optional[str] = None
+    status: Optional[str] = None
     raw_text: Optional[str] = None
     selected_for_freeze: Optional[bool] = None
 
@@ -196,17 +290,33 @@ class SyncPhoneDemoRequest(BaseModel):
     summary: Optional[str] = None
 
 
+class CorrectionRequest(BaseModel):
+    action: str = Field(..., description="exclude | include | include_only | reset_auto")
+    utr: Optional[str] = None
+    amount: Optional[float] = None
+    payee: Optional[str] = None
+    ordinal: Optional[str] = None
+    reason: Optional[str] = None
+
+
 class FreezeRequest(BaseModel):
     summary: Optional[str] = None
     docket_id: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
-# REST routes
+# REST Routes
 # ---------------------------------------------------------------------------
 def _health() -> Dict[str, Any]:
-    return {"status": "ok", "gemini_configured": gemini_configured(), "active_sessions": len(SESSIONS),
-            "live_model": live_model_name(), "unary_model": os.getenv("GEMINI_MODEL") or "gemini-3.8-flash"}
+    return {
+        "status": "ok",
+        "version": "2.0.0",
+        "gemini_configured": gemini_configured(),
+        "active_sessions": len(SESSIONS),
+        "session_ttl_seconds": SESSION_TTL_SECONDS,
+        "live_model": live_model_name(),
+        "unary_model": os.getenv("GEMINI_MODEL") or "gemini-3.8-flash",
+    }
 
 
 @app.get("/api/health")
@@ -276,7 +386,10 @@ DESK_HTML = """<!DOCTYPE html>
 <script>
 const packets = new Map();
 (__INITIAL_PACKETS__).forEach(p => packets.set(p.docket_id, p));
-function fmtInr(n){ return "INR " + Number(n || 0).toLocaleString("en-IN"); }
+function fmtInr(p){
+  if (p.total_amount_formatted) return p.total_amount_formatted;
+  return "INR " + Number(p.total_amount || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
+}
 function esc(s){ return String(s || "").replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 function render(){
   const feed = document.getElementById("feed");
@@ -288,7 +401,7 @@ function render(){
     return '<div class="card">' +
       '<div class="row"><span class="docket">' + esc(p.docket_id) + '</span>' +
       '<span class="badge ' + (isLien ? 'lien' : '') + '">' + esc(p.status) + '</span></div>' +
-      '<div class="amount">' + fmtInr(p.total_amount) + '</div>' +
+      '<div class="amount">' + esc(fmtInr(p)) + '</div>' +
       '<div class="utrs">' + (utrs || '<span class="utr">No UTRs</span>') + '</div>' +
       '<div class="summary">' + esc(p.summary) + '</div>' +
       '<div class="actions">' +
@@ -301,24 +414,26 @@ function render(){
 async function markLien(docket){
   await fetch("/api/receiver/packets/" + encodeURIComponent(docket) + "/lien", { method: "POST" });
 }
+async function loadInitial(){
+  try {
+    const r = await fetch("/api/receiver/packets");
+    const d = await r.json();
+    packets.clear();
+    (d.packets || []).forEach(p => packets.set(p.docket_id, p));
+    render();
+  } catch(_) {}
+}
 function connect(){
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   const ws = new WebSocket(proto + "//" + location.host + "/ws/receiver");
   ws.onopen = () => { document.getElementById("status").textContent = "Live Receiver Connected"; };
   ws.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
-    if(msg.type === "HELLO"){ (msg.packets || []).forEach(p => packets.set(p.docket_id, p)); render(); }
+    if(msg.type === "HELLO"){ packets.clear(); (msg.packets || []).forEach(p => packets.set(p.docket_id, p)); render(); }
+    else if(msg.type === "SESSION_WIPED"){ (msg.dockets || []).forEach(d => packets.delete(d)); render(); }
     else if(msg.packet){ packets.set(msg.packet.docket_id, msg.packet); render(); }
   };
   ws.onclose = () => { document.getElementById("status").textContent = "Reconnecting..."; setTimeout(connect, 1500); };
-}
-async function loadInitial(){
-  try {
-    const r = await fetch("/api/receiver/packets");
-    const d = await r.json();
-    (d.packets || []).forEach(p => packets.set(p.docket_id, p));
-    render();
-  } catch(_) {}
 }
 render();
 loadInitial();
@@ -330,29 +445,22 @@ connect();
 
 @app.get("/desk", response_class=HTMLResponse)
 async def nodal_desk() -> HTMLResponse:
-    import json
-    initial_json = json.dumps(RECEIVER_PACKETS[-20:], ensure_ascii=False).replace("</", "<\\/")
+    initial_json = json.dumps(list(RECEIVER_PACKETS.values())[-20:], ensure_ascii=False).replace("</", "<\\/")
     return HTMLResponse(content=DESK_HTML.replace("__INITIAL_PACKETS__", initial_json))
 
 
 @app.post("/api/session/new")
 async def session_new() -> Dict[str, Any]:
     s = _new_session()
-    return {"session_id": s["session_id"], "created_at": s["created_at"]}
+    return {"session_id": s["session_id"], "created_at": s["created_at"], "expires_at": s["expires_at"]}
 
 
 @app.delete("/api/session/{session_id}")
 async def session_delete(session_id: str) -> Dict[str, Any]:
-    s = SESSIONS.pop(session_id, None)
-    if s is None:
+    result = await purge_session_memory(session_id)
+    if result is None:
         raise HTTPException(status_code=404, detail="session not found")
-    wiped = 0
-    for docket in s.get("dockets", []):
-        if PDF_CACHE.pop(docket, None) is not None:
-            wiped += 1
-    s["tracker"].reset()
-    s.clear()
-    return {"wiped": True, "session_id": session_id, "pdfs_wiped": wiped}
+    return result
 
 
 @app.post("/api/scan-frame")
@@ -363,7 +471,7 @@ async def scan_frame(req: ScanFrameRequest) -> Dict[str, Any]:
     resolved: List[Dict[str, Any]] = []
     if s is not None:
         if result.get("transactions"):
-            resolved = s["tracker"].ingest(result["transactions"])
+            resolved = s["tracker"].ingest(result["transactions"], default_source=result.get("source") or "vision")
             s["images"] = (s["images"] + [req.image_base64])[-3:]
             s["analysis"] = None
         else:
@@ -372,8 +480,8 @@ async def scan_frame(req: ScanFrameRequest) -> Dict[str, Any]:
             if clue not in s["coercion_clues"]:
                 s["coercion_clues"].append(clue)
     else:
-        tracker = UTRConsensusTracker()
-        resolved = tracker.ingest(result.get("transactions") or [])
+        tracker = EvidenceReconciler()
+        resolved = tracker.ingest(result.get("transactions") or [], default_source="vision")
     return {
         "ok": result.get("ok", False),
         "dropped": result.get("dropped", False),
@@ -388,47 +496,66 @@ async def scan_frame(req: ScanFrameRequest) -> Dict[str, Any]:
 
 @app.post("/api/session/demo-voice")
 async def session_demo_voice() -> Dict[str, Any]:
-    """Create a session pre-seeded with the synced FlowPay/Messages demo dataset."""
     s = _new_session()
     now = _now_ist()
     frame = [{
-        "utr": d["utr"], "amount": d["amount"], "payee": d["vpa"],
+        "utr": d["utr"], "amount": d["amount"], "payee": d["payee"], "vpa": d["vpa"],
         "timestamp": (now - timedelta(minutes=d["minutes_ago"])).strftime("%I:%M %p IST"),
         "bank_name": d["bank_name"], "app_source": d["app_source"], "raw_text": d["payee"],
     } for d in DEMO_DATASET]
-    s["tracker"].ingest(frame, frame_id="demo-1")
+    s["tracker"].ingest(frame, frame_id="demo-1", default_source="bank_sms")
     s["transcript"].extend(DEMO_TRANSCRIPT.split("\n"))
-    return {"session_id": s["session_id"], "transactions": s["tracker"].resolved(),
-            "transcript": DEMO_TRANSCRIPT}
+    return {"session_id": s["session_id"], "transactions": s["tracker"].resolved(), "transcript": DEMO_TRANSCRIPT}
 
 
 @app.post("/api/session/{session_id}/sync-phone-demo")
 async def sync_phone_demo(session_id: str, req: SyncPhoneDemoRequest) -> Dict[str, Any]:
     s = _get_session(session_id, create=True)
-    phone: List[Dict[str, Any]] = []
+    incoming = []
     for t in req.transactions:
         utr = normalize_utr(t.utr)
-        if not utr:
+        amt = normalize_amount(t.amount)
+        if not utr and amt is None:
             continue
-        phone.append({
-            "utr": utr, "utr_spaced": format_utr_spaced(utr), "amount": normalize_amount(t.amount),
-            "payee": t.vpa or t.payee or "", "timestamp": t.timestamp or "", "bank_name": t.bank_name or "",
-            "app_source": t.app_source or "", "raw_text": t.raw_text or t.payee or "",
+        incoming.append({
+            "utr": utr,
+            "amount": amt,
+            "payee": t.payee or t.vpa or "",
+            "vpa": t.vpa or "",
+            "timestamp": t.timestamp or "",
+            "bank_name": t.bank_name or "",
+            "app_source": t.app_source or "phone",
+            "status": t.status,
+            "raw_text": t.raw_text or t.payee or "",
             "selected_for_freeze": t.selected_for_freeze,
         })
-    known = {p["utr"]: p for p in s["phone_transactions"]}
-    for p in phone:
-        known[p["utr"]] = p
-    s["phone_transactions"] = list(known.values())
+    if incoming:
+        s["tracker"].ingest(incoming, frame_id=f"phone-sync-{int(time.time()*1000)}", default_source="phone")
     if req.transcript:
-        s["transcript"].append(req.transcript)
+        s["transcript"].append(redact_sensitive_text(req.transcript))
     for clue in req.coercion_clues:
         if clue not in s["coercion_clues"]:
             s["coercion_clues"].append(clue)
     if req.summary:
-        s["summary"] = req.summary
+        s["summary"] = redact_sensitive_text(req.summary)
     s["analysis"] = None
     return {"session_id": session_id, "transactions": _session_transactions(s)}
+
+
+@app.post("/api/session/{session_id}/correct")
+async def correct_selection(session_id: str, req: CorrectionRequest) -> Dict[str, Any]:
+    """Conversational or programmatic transaction correction with immediate recalculation."""
+    s = _get_session(session_id)
+    res = s["tracker"].apply_user_correction(
+        action=req.action,
+        utr=req.utr,
+        amount=req.amount,
+        payee=req.payee,
+        ordinal=req.ordinal,
+        reason=req.reason or "",
+    )
+    s["analysis"] = None
+    return {"session_id": session_id, **res}
 
 
 @app.post("/api/analyze/{session_id}")
@@ -455,18 +582,18 @@ async def download_pdf(docket_id: str) -> Response:
 
 @app.get("/api/receiver/packets")
 async def receiver_packets() -> Dict[str, Any]:
-    return {"packets": RECEIVER_PACKETS[-100:]}
+    return {"packets": list(RECEIVER_PACKETS.values())[-100:]}
 
 
 @app.post("/api/receiver/packets/{docket_id}/lien")
 async def receiver_lien(docket_id: str) -> Dict[str, Any]:
-    for p in RECEIVER_PACKETS:
-        if p["docket_id"] == docket_id:
-            p["status"] = "LIEN_MARKED"
-            p["lien_marked_at"] = _now_ist().strftime("%d %b %Y, %I:%M:%S %p IST")
-            await _broadcast({"type": "LIEN_MARKED", "docket_id": docket_id, "packet": p})
-            return {"ok": True, "packet": p}
-    raise HTTPException(status_code=404, detail="packet not found")
+    p = RECEIVER_PACKETS.get(docket_id)
+    if p is None:
+        raise HTTPException(status_code=404, detail="packet not found")
+    p["status"] = "LIEN_MARKED"
+    p["lien_marked_at"] = _now_ist().strftime("%d %b %Y, %I:%M:%S %p IST")
+    await _broadcast({"type": "LIEN_MARKED", "docket_id": docket_id, "packet": p})
+    return {"ok": True, "packet": p}
 
 
 # ---------------------------------------------------------------------------
@@ -477,7 +604,7 @@ async def ws_receiver(websocket: WebSocket) -> None:
     await websocket.accept()
     RECEIVERS.add(websocket)
     try:
-        await websocket.send_json({"type": "HELLO", "packets": RECEIVER_PACKETS[-20:]})
+        await websocket.send_json({"type": "HELLO", "packets": list(RECEIVER_PACKETS.values())[-20:]})
         while True:
             await websocket.receive_text()
     except WebSocketDisconnect:
@@ -493,13 +620,44 @@ async def ws_live(websocket: WebSocket, session_id: str) -> None:
 
     def on_transcript(role: str, text: str) -> None:
         if s.get("transcript") is not None:
-            s["transcript"].append(f"{role}: {text}")
+            s["transcript"].append(f"{role}: {redact_sensitive_text(text)}")
             s["transcript"][:] = s["transcript"][-400:]
+
+    def on_correction(args: Dict[str, Any]) -> Dict[str, Any]:
+        res = s["tracker"].apply_user_correction(
+            action=str(args.get("action") or ""),
+            utr=args.get("utr"),
+            amount=args.get("amount"),
+            payee=args.get("payee"),
+            ordinal=args.get("ordinal"),
+            reason=str(args.get("reason") or ""),
+        )
+        s["analysis"] = None
+        return res
+
+    def get_snapshot() -> Dict[str, Any]:
+        txs = _session_transactions(s)
+        flagged = [t for t in txs if t.get("selected_for_freeze")]
+        total_dec = sum(
+            (Decimal(str(t["amount"])) for t in flagged if t.get("amount") is not None),
+            Decimal("0.00"),
+        )
+        total_float = float(total_dec.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+        primary_vpa = next((t.get("vpa") for t in flagged if t.get("vpa")), "")
+        return {"flagged": flagged, "flagged_total": total_float, "primary_vpa": primary_vpa}
 
     async def on_freeze_tool(summary: str, docket_id: str) -> None:
         try:
             await freeze_session(session_id, summary, docket_id)
-        except Exception:
-            log.exception("Background freeze failed for %s", session_id)
+        except Exception as exc:
+            log.warning("Background freeze skipped/failed for %s: %s", session_id, exc)
 
-    await run_live_voice_bridge(websocket, session_id, _api_key(), on_freeze_tool, on_transcript)
+    await run_live_voice_bridge(
+        websocket=websocket,
+        session_id=session_id,
+        api_key=_api_key(),
+        on_freeze_tool=on_freeze_tool,
+        on_transcript=on_transcript,
+        on_correction=on_correction,
+        get_session_snapshot=get_snapshot,
+    )

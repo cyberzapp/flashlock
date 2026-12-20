@@ -1,20 +1,19 @@
 """
 Flashlock - Police Evidence PDF builder.
 
-`build_evidence_pdf(packet) -> bytes` renders an A4 ReportLab PDF that is
-strictly < 5 MB (cybercrime.gov.in upload limit). It contains:
-  * Docket header
-  * Case summary table
-  * 12-digit UTR freeze schedule (Courier-Bold)
-  * Formal English complaint narrative
-  * RBI / BNS / IT Act legal mapping
-  * Up to 3 Pillow-compressed JPEG evidence crops (max_width=640, quality=58)
+`build_evidence_pdf(packet) -> bytes` renders an A4 ReportLab PDF strictly < 5 MB.
+Fixes:
+  * Rejects empty/evidence-less packets (ValueError) so blank/wrong PDFs are NEVER created.
+  * Exact INR decimal formatting (`INR 499.75`, `INR 1,04,000`) — never rounds paise!
+  * Displays reconciled sources, confidence, and conflict notes cleanly.
+  * Redacts any sensitive leakage before embedding text.
 """
 from __future__ import annotations
 
 import base64
 import io
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional
 
 from PIL import Image
@@ -32,18 +31,18 @@ from reportlab.platypus import (
     TableStyle,
 )
 
+from reconciliation import format_inr_exact, normalize_amount, redact_sensitive_text
+
 MAX_PDF_BYTES = 5 * 1024 * 1024
 IST = timezone(timedelta(hours=5, minutes=30))
 
 NAVY = colors.HexColor("#0A2D73")
-COBALT = colors.HexColor("#2B59FF")
 INK = colors.HexColor("#1E293B")
 BORDER = colors.HexColor("#CFD8E3")
 SOFT = colors.HexColor("#F4F6F9")
 
 
 def compress_image_b64(image_b64: str, max_width: int = 640, quality: int = 58) -> Optional[bytes]:
-    """Decode a base64 image, downscale to max_width and re-encode as JPEG."""
     try:
         if "," in image_b64[:64]:
             image_b64 = image_b64.split(",", 1)[1]
@@ -59,13 +58,6 @@ def compress_image_b64(image_b64: str, max_width: int = 640, quality: int = 58) 
         return None
 
 
-def _inr(amount: Any) -> str:
-    try:
-        return f"INR {int(amount):,}"
-    except Exception:
-        return "INR -"
-
-
 def _styles():
     base = getSampleStyleSheet()
     return {
@@ -75,9 +67,9 @@ def _styles():
                               textColor=colors.HexColor("#475569"), spaceAfter=6),
         "h2": ParagraphStyle("h2", parent=base["Heading2"], fontName="Helvetica-Bold", fontSize=12,
                              textColor=NAVY, spaceBefore=10, spaceAfter=5),
-        "body": ParagraphStyle("b", parent=base["Normal"], fontName="Helvetica", fontSize=9.5,
-                               leading=13.5, textColor=INK),
-        "mono": ParagraphStyle("m", parent=base["Normal"], fontName="Courier-Bold", fontSize=10.5,
+        "body": ParagraphStyle("b", parent=base["Normal"], fontName="Helvetica", fontSize=9.2,
+                               leading=13.2, textColor=INK),
+        "mono": ParagraphStyle("m", parent=base["Normal"], fontName="Courier-Bold", fontSize=9.6,
                                textColor=INK),
         "small": ParagraphStyle("sm", parent=base["Normal"], fontName="Helvetica-Oblique", fontSize=8,
                                 textColor=colors.HexColor("#64748B")),
@@ -85,71 +77,96 @@ def _styles():
 
 
 def _esc(text: Any) -> str:
-    return (str(text or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+    clean = redact_sensitive_text(str(text or ""))
+    return clean.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _exact_total(flagged: List[Dict[str, Any]], explicit_total: Any) -> float:
+    if explicit_total is not None:
+        v = normalize_amount(explicit_total)
+        if v is not None:
+            return v
+    dec = sum(
+        (Decimal(str(normalize_amount(t.get("amount")) or 0)) for t in flagged),
+        Decimal("0.00"),
+    )
+    return float(dec.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
 def _render(packet: Dict[str, Any], include_images: bool) -> bytes:
     st = _styles()
     buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=16 * mm, rightMargin=16 * mm,
-                            topMargin=14 * mm, bottomMargin=14 * mm,
-                            title=f"Flashlock Evidence {packet.get('docket_id', '')}",
-                            author="Flashlock - Team ZeroGPU")
+    doc = SimpleDocTemplate(
+        buf, pagesize=A4, leftMargin=15 * mm, rightMargin=15 * mm,
+        topMargin=14 * mm, bottomMargin=14 * mm,
+        title=f"Flashlock Evidence {packet.get('docket_id', '')}",
+        author="Flashlock - Team ZeroGPU",
+    )
     story: List[Any] = []
 
     docket = packet.get("docket_id", "FL-WB-0000-000000")
     created = packet.get("created_at") or datetime.now(IST).strftime("%d %b %Y, %I:%M:%S %p IST")
     flagged: List[Dict[str, Any]] = packet.get("flagged") or []
     pruned: List[Dict[str, Any]] = packet.get("pruned") or []
-    total = packet.get("total_amount")
-    if total is None:
-        total = sum(int(t.get("amount") or 0) for t in flagged)
+    total = _exact_total(flagged, packet.get("total_amount"))
 
-    # ---- Header -------------------------------------------------------
+    # ---- Header ----
     story.append(Paragraph("FLASHLOCK - POLICE EVIDENCE PACKET", st["title"]))
     story.append(Paragraph(
         f"Docket <b>{_esc(docket)}</b> &nbsp;|&nbsp; Generated {_esc(created)} &nbsp;|&nbsp; "
         "DEMO REPLICA - Hack Sangram Safe Simulation", st["sub"]))
 
-    # ---- Summary table ------------------------------------------------
+    # ---- Summary Table ----
     story.append(Paragraph("1. Case Summary", st["h2"]))
     summary_rows = [
         ["Docket ID", docket],
         ["Complaint Category", "Online Financial Fraud / UPI Related Frauds"],
         ["Jurisdiction", packet.get("jurisdiction") or "West Bengal / Kolkata"],
-        ["Total Disputed Amount", _inr(total)],
-        ["Suspicious Transfers", str(len(flagged))],
-        ["Benign Spends Excluded", str(len(pruned))],
+        ["Total Disputed Amount", format_inr_exact(total)],
+        ["Verified Suspicious Transfers", str(len(flagged))],
+        ["Excluded / Non-Actionable Transfers", str(len(pruned))],
         ["Coercion Clues", ", ".join(packet.get("coercion_clues") or []) or "-"],
-        ["Session Summary", (packet.get("summary") or "-")[:300]],
+        ["Session Summary", (packet.get("summary") or "-")[:320]],
     ]
-    tbl = Table([[Paragraph(f"<b>{_esc(k)}</b>", st["body"]), Paragraph(_esc(v), st["body"])]
-                 for k, v in summary_rows], colWidths=[48 * mm, 130 * mm])
+    tbl = Table(
+        [[Paragraph(f"<b>{_esc(k)}</b>", st["body"]), Paragraph(_esc(v), st["body"])] for k, v in summary_rows],
+        colWidths=[54 * mm, 126 * mm],
+    )
     tbl.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (0, -1), SOFT),
         ("GRID", (0, 0), (-1, -1), 0.5, BORDER),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
     ]))
     story.append(tbl)
 
-    # ---- UTR freeze schedule ------------------------------------------
-    story.append(Paragraph("2. 12-Digit UTR Freeze Schedule (Layer-1 Lien Request)", st["h2"]))
-    head = ["#", "UTR", "Amount", "Beneficiary", "Time"]
+    # ---- UTR Freeze Schedule ----
+    story.append(Paragraph("2. Verified 12-Digit UTR Freeze Schedule (Layer-1 Lien Request)", st["h2"]))
+    head = ["#", "12-Digit UTR", "Exact Amount", "Beneficiary / VPA", "Sources & Conf."]
     rows = [head]
     for i, t in enumerate(flagged, 1):
         utr = t.get("utr_spaced") or t.get("utr") or ""
-        rows.append([str(i), Paragraph(_esc(utr), st["mono"]), _inr(t.get("amount")),
-                     Paragraph(_esc(t.get("payee") or "-"), st["body"]),
-                     Paragraph(_esc(t.get("timestamp") or "-"), st["body"])])
-    if len(rows) == 1:
-        rows.append(["-", "No suspicious UTR captured", "-", "-", "-"])
-    utr_tbl = Table(rows, colWidths=[8 * mm, 46 * mm, 28 * mm, 58 * mm, 38 * mm], repeatRows=1)
+        who = t.get("payee") or "-"
+        vpa = t.get("vpa") or ""
+        if vpa and vpa not in who:
+            who = f"{who}\n({vpa})"
+        srcs = ", ".join(t.get("sources") or []) or t.get("app_source") or "verified"
+        conf = t.get("confidence")
+        conf_str = f"{int(round(float(conf) * 100))}%" if conf is not None else "100%"
+        rows.append([
+            str(i),
+            Paragraph(_esc(utr), st["mono"]),
+            Paragraph(_esc(format_inr_exact(t.get("amount"))), st["body"]),
+            Paragraph(_esc(who).replace("\n", "<br/>"), st["body"]),
+            Paragraph(_esc(f"{srcs} ({conf_str})"), st["small"]),
+        ])
+    utr_tbl = Table(rows, colWidths=[7 * mm, 42 * mm, 29 * mm, 60 * mm, 42 * mm], repeatRows=1)
     utr_tbl.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, 0), NAVY),
         ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
         ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-        ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ("FONTSIZE", (0, 0), (-1, -1), 8.8),
         ("GRID", (0, 0), (-1, -1), 0.5, BORDER),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, SOFT]),
@@ -158,10 +175,14 @@ def _render(packet: Dict[str, Any], include_images: bool) -> bytes:
     if pruned:
         story.append(Spacer(1, 4))
         story.append(Paragraph(
-            "Excluded as benign daily spends: " + "; ".join(
-                f"{_esc(t.get('payee') or '-')} ({_inr(t.get('amount'))})" for t in pruned), st["small"]))
+            "Excluded transfers (benign, user-excluded, failed, pending, or refunded): " + "; ".join(
+                f"{_esc(t.get('payee') or '-')} ({format_inr_exact(t.get('amount'))}, {_esc(t.get('status') or 'excluded')})"
+                for t in pruned
+            ),
+            st["small"],
+        ))
 
-    # ---- Narrative ----------------------------------------------------
+    # ---- Narrative ----
     story.append(Paragraph("3. Formal Complaint Narrative", st["h2"]))
     narrative = packet.get("complaint_text") or "Narrative unavailable."
     for para in str(narrative).split("\n"):
@@ -169,25 +190,25 @@ def _render(packet: Dict[str, Any], include_images: bool) -> bytes:
             story.append(Paragraph(_esc(para.strip()), st["body"]))
             story.append(Spacer(1, 3))
 
-    # ---- Legal mapping -------------------------------------------------
+    # ---- Legal Mapping ----
     story.append(Paragraph("4. Legal Provisions &amp; RBI Guidance", st["h2"]))
-    legal = packet.get("legal_provisions") or []
-    for item in legal:
-        if isinstance(item, dict):
-            line = f"<b>{_esc(item.get('section'))}</b> - {_esc(item.get('description'))}"
-        else:
-            line = _esc(item)
+    for item in packet.get("legal_provisions") or []:
+        line = (
+            f"<b>{_esc(item.get('section'))}</b> - {_esc(item.get('description'))}"
+            if isinstance(item, dict)
+            else _esc(item)
+        )
         story.append(Paragraph(line, st["body"]))
     rbi = packet.get("rbi_guidance")
     if rbi:
         story.append(Spacer(1, 3))
         story.append(Paragraph(f"<b>RBI:</b> {_esc(rbi)}", st["body"]))
 
-    # ---- Evidence crops ------------------------------------------------
+    # ---- Evidence Crops ----
     images = (packet.get("images") or [])[:3] if include_images else []
     crops = [c for c in (compress_image_b64(b) for b in images) if c]
     if crops:
-        story.append(Paragraph("5. Screen Evidence (compressed crops)", st["h2"]))
+        story.append(Paragraph("5. Screen Evidence (Compressed Crops)", st["h2"]))
         for crop in crops:
             img = Image.open(io.BytesIO(crop))
             w_mm = 85 * mm
@@ -200,18 +221,21 @@ def _render(packet: Dict[str, Any], include_images: bool) -> bytes:
 
     story.append(Spacer(1, 8))
     story.append(Paragraph(
-        "Generated by Flashlock (Team ZeroGPU) for the Hack Sangram simulation. This packet is routed to "
-        "the DEMO REPLICA portal only and is never submitted to cybercrime.gov.in.", st["small"]))
+        "Generated by Flashlock (Team ZeroGPU) for the Hack Sangram simulation. Routed to the DEMO REPLICA portal "
+        "only and never submitted to cybercrime.gov.in.", st["small"]))
     doc.build(story)
     return buf.getvalue()
 
 
 def build_evidence_pdf(packet: Dict[str, Any]) -> bytes:
-    """Build the evidence PDF, guaranteeing a size strictly below 5 MB."""
+    """Build the evidence PDF (<5 MB). Refuses to generate an empty/wrong PDF with 0 flagged transfers."""
+    flagged = packet.get("flagged") or []
+    if not flagged:
+        raise ValueError("Cannot build Police Evidence PDF with zero verified suspicious transactions.")
     pdf = _render(packet, include_images=True)
     if len(pdf) >= MAX_PDF_BYTES:
         pdf = _render(packet, include_images=False)
-    if len(pdf) >= MAX_PDF_BYTES:  # pragma: no cover - pathological narrative size
+    if len(pdf) >= MAX_PDF_BYTES:
         trimmed = dict(packet)
         trimmed["complaint_text"] = str(packet.get("complaint_text", ""))[:4000]
         pdf = _render(trimmed, include_images=False)
