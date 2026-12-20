@@ -253,6 +253,9 @@ async def freeze_session(session_id: str, summary: str = "", docket_id: Optional
         "status": existing_status,
         "engine": analysis.get("engine"),
     })
+    # Advice stays separate from the document and the confirmed totals.
+    if analysis.get("review"):
+        public["review"] = analysis["review"]
     # Keyed by docket_id: submitting the same docket twice updates in-place (ZERO duplicate packets!)
     RECEIVER_PACKETS[docket] = public
     await _broadcast({"type": "NEW_FREEZE_PACKET", "packet": public})
@@ -397,6 +400,8 @@ function render(){
   if(!list.length){ feed.innerHTML = '<div class="empty">Waiting for incoming emergency freeze packets from Flashlock mobile...</div>'; return; }
   feed.innerHTML = list.map(p => {
     const isLien = p.status === "LIEN_MARKED";
+    const advice = (p.review?.suggestions || []).map(item =>
+      '<li>UTR ' + esc(item.utr) + ' &middot; ' + esc(item.suggestion) + '</li>').join("");
     const utrs = (p.utrs || []).map(u => '<span class="utr">UTR ' + esc(u) + '</span>').join("");
     return '<div class="card">' +
       '<div class="row"><span class="docket">' + esc(p.docket_id) + '</span>' +
@@ -404,6 +409,8 @@ function render(){
       '<div class="amount">' + esc(fmtInr(p)) + '</div>' +
       '<div class="utrs">' + (utrs || '<span class="utr">No UTRs</span>') + '</div>' +
       '<div class="summary">' + esc(p.summary) + '</div>' +
+      (advice ? '<details class="summary"><summary>Local model suggestions &middot; review required</summary>' +
+        '<ul>' + advice + '</ul>These suggestions have no effect on the report or total.</details>' : '') +
       '<div class="actions">' +
       '<button class="btn primary" ' + (isLien ? 'disabled' : '') + ' data-docket="' + esc(p.docket_id) + '" onclick="markLien(this.dataset.docket)">' +
       (isLien ? 'Layer-1 Lien Marked' : 'Mark Layer-1 Lien') + '</button>' +

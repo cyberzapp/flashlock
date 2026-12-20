@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 from PIL import Image, ImageFilter, ImageStat
+from rank_fallback import add_review
 
 from reconciliation import (
     detect_tx_status,
@@ -362,8 +363,10 @@ async def analyze_case_pipeline(transcript: str, transactions: List[Dict[str, An
                                 coercion_clues: Optional[List[str]] = None) -> Dict[str, Any]:
     txs = list(transactions or [])
     heuristic = _heuristic_analyze(transcript, txs, coercion_clues)
-    if not gemini_configured() or not txs:
+    if not txs:
         return heuristic
+    if not gemini_configured():
+        return await add_review(heuristic, transcript, txs)
 
     try:
         data = await asyncio.wait_for(
@@ -371,8 +374,8 @@ async def analyze_case_pipeline(transcript: str, transactions: List[Dict[str, An
             timeout=20.0)
         # Honor an explicit `flagged_utrs` list from the model EVEN WHEN IT IS EMPTY `[]`!
         # Never fall back to heuristic and falsely flag INR 84,500 when the model explicitly found 0 scams.
-        if not isinstance(data, dict) or "flagged_utrs" not in data or not isinstance(data["flagged_utrs"], list):
-            return heuristic
+        if not isinstance(data, dict) or not isinstance(data.get("flagged_utrs"), list):
+            return await add_review(heuristic, transcript, txs)
 
         model_flagged_set = {normalize_utr(u) for u in data["flagged_utrs"]} - {None}
         flagged: List[Dict[str, Any]] = []
@@ -427,5 +430,5 @@ async def analyze_case_pipeline(transcript: str, transactions: List[Dict[str, An
             "complaint_text": complaint,
         }
     except Exception as exc:
-        log.warning("Gemini analysis failed, using heuristic: %s", exc)
-        return heuristic
+        log.warning("Gemini analysis failed (%s), using heuristic", type(exc).__name__)
+        return await add_review(heuristic, transcript, txs)

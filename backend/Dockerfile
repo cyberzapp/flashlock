@@ -10,7 +10,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt
 
-COPY main.py live_voice.py ai_pipeline.py reconciliation.py utr_consensus.py pdf_builder.py test_smoke.py ./
+COPY main.py live_voice.py voice_welcome.py welcome-*.wav ai_pipeline.py rank_fallback.py reconciliation.py utr_consensus.py pdf_builder.py test_smoke.py ./
 
 EXPOSE 8000
 

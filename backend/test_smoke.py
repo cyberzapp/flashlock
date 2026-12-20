@@ -32,7 +32,8 @@ from PIL import Image, ImageDraw
 
 import ai_pipeline
 import main
-from live_voice import verbal_freeze_confirmed
+from live_voice import build_live_config
+from voice_welcome import voice_name
 from pdf_builder import build_evidence_pdf
 from reconciliation import (
     EvidenceReconciler,
@@ -111,12 +112,8 @@ def test_reconciliation_and_privacy() -> None:
           and "4111-2222-3333" not in red and "635414079912" in red,
           red)
 
-    # 6. Verbal freeze safety net
-    check("Verbal freeze safety net (EN/BN/HI)",
-          verbal_freeze_confirmed("Okay, I'm freezing those transfers right now.")
-          and verbal_freeze_confirmed("চিন্তা করবেন না, আমি এখনই ফ্রিজ করে দিচ্ছি।")
-          and verbal_freeze_confirmed("मैं अभी फ्रीज कर रही हूँ।")
-          and not verbal_freeze_confirmed("Shall I freeze these transfers?"))
+    # Assistant speech can no longer trigger a report. See test_voice.py.
+    check("Shared TTS and Live voice", build_live_config().speech_config.voice_config.prebuilt_voice_config.voice_name == voice_name())
 
 
 def test_offline_regressions() -> None:
