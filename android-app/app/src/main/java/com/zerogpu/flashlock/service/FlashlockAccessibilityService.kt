@@ -114,14 +114,19 @@ class FlashlockAccessibilityService : AccessibilityService() {
     private var fraudBannerSubtitle: TextView? = null
     private var dismissedSuspectKey: String = ""
     private var currentSuspectKey: String = ""
+    private var lastFraudPkg: String = ""
+    private var lastFraudHitElapsedMs: Long = 0L
+
     private val fraudSuspectRegex = Regex(
-        """(cbi|rbi|escrow|legal\.escrow|cyber\.verify|clearance|police|arrest|kyc\.refund|refund\.helpdesk|fast\.settle|scam|fraud|safe\.verification)""",
+        """(cbi|rbi|escrow|legal\.escrow|cyber\.verify|cyber\s*cell|clearance|police|arrest|kyc\.refund|refund\.helpdesk|fast\.settle|scam|fraud|safe\.verification|customs|narcotics|trai\.verify|ed\.verify)""",
         RegexOption.IGNORE_CASE,
     )
     private val checkoutSignalRegex = Regex(
-        """(paying|select\s+payment\s+method|enter\s+(?:6-digit\s+)?upi\s+pin|verify\s*&\s*pay|pay\s*\u20B9|enter\s+amount\s+to\s+pay)""",
+        """(paying|select\s+payment\s+method|enter\s+(?:6-digit\s+)?upi\s+pin|verify\s*&\s*pay|verify\s+upi|pay\s*\u20B9|enter\s+amount|banking\s+name|verified\s+name|add\s+a\s+note|add\s+a\s+message|proceed\s+to\s+pay|pay\s+using|choose\s+account|debited\s+from|powered\s+by\s+upi|pay\s+securely|confirm\s*&\s*pay|send\s+money|pay\s+now|pay\s+again|upi\s+id\s*[:\s])""",
         RegexOption.IGNORE_CASE,
     )
+    private val upiVpaRegex = Regex("""\b[a-zA-Z0-9._-]{2,}@[a-zA-Z0-9]{2,}\b""")
+    private val homeScreenExcludeRegex = Regex("""(show\s+transaction\s+history|people\s*&\s*businesses|scan\s+any\s+qr)""", RegexOption.IGNORE_CASE)
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -155,6 +160,8 @@ class FlashlockAccessibilityService : AccessibilityService() {
         val root = rootInActiveWindow ?: return
         val pkg = (root.packageName?.toString() ?: event?.packageName?.toString()).orEmpty()
         if (pkg.isBlank() || pkg == packageName) return
+        // Ignore soft-keyboard window focus flashes so fraud alert banner stays steady while typing amount/PIN
+        if (isKeyboardOrSystemUiPackage(pkg)) return
 
         val t0 = SystemClock.elapsedRealtime()
         val visibleChunks = ArrayList<String>(96)
@@ -184,14 +191,33 @@ class FlashlockAccessibilityService : AccessibilityService() {
         // Update redacted screen summary across ALL apps including Chrome
         FlashlockStateStore.updateVisibleScreenSummary(pkg, summary)
 
-        // Authentic Flashlock-only Fraud Suspect Detection across ANY UPI payment screen!
-        val fullVisible = visibleChunks.joinToString(" | ")
-        val isCheckoutScreen = checkoutSignalRegex.containsMatchIn(fullVisible)
+        // Authentic Flashlock-only Fraud Suspect Detection across REAL GPay, PhonePe, Paytm, BHIM, Amazon Pay, CRED & FlowPay!
+        val fullVisible = buildString {
+            append(visibleChunks.joinToString(" | "))
+            if (clickableButtons.isNotEmpty()) {
+                append(" | ").append(clickableButtons.joinToString(" | "))
+            }
+            if (editableLabels.isNotEmpty()) {
+                append(" | ").append(editableLabels.joinToString(" | "))
+            }
+        }
+        val isPaymentApp = isPaymentAppPackage(pkg)
+        val isHomeDashboard = homeScreenExcludeRegex.containsMatchIn(fullVisible)
+        val hasCheckoutSignal = checkoutSignalRegex.containsMatchIn(fullVisible)
+        val vpaMatch = upiVpaRegex.find(fullVisible)
         val suspectMatch = fraudSuspectRegex.find(fullVisible)
-        if (isCheckoutScreen && suspectMatch != null && !isBrowserPackage(pkg)) {
-            val vpaHit = Regex("""\b[a-zA-Z0-9._-]{2,}@[a-zA-Z]{2,}\b""").find(fullVisible)?.value ?: suspectMatch.value
+
+        // Trigger on any payment checkout screen OR any recognized real UPI app screen showing a suspicious VPA / QR payment target
+        val isSuspiciousPaymentScreen = !isBrowserPackage(pkg) && !isHomeDashboard && suspectMatch != null && (
+            hasCheckoutSignal || (isPaymentApp && (vpaMatch != null || fullVisible.contains("\u20B9")))
+        )
+
+        if (isSuspiciousPaymentScreen) {
+            val vpaHit = vpaMatch?.value ?: suspectMatch!!.value
             val key = "$pkg:$vpaHit"
             currentSuspectKey = key
+            lastFraudPkg = pkg
+            lastFraudHitElapsedMs = now
             FlashlockStateStore.setFraudAlertBanner(
                 "Flashlock Detected Fraud Suspect ($vpaHit) - Possible impersonation scam. Do not enter UPI PIN!",
             )
@@ -199,13 +225,18 @@ class FlashlockAccessibilityService : AccessibilityService() {
                 mainHandler.post { showNativeFraudOverlayBanner(vpaHit) }
             }
         } else {
-            currentSuspectKey = ""
-            dismissedSuspectKey = ""
-            if (FlashlockStateStore.state.value.fraudAlertBanner.isNotEmpty()) {
-                FlashlockStateStore.setFraudAlertBanner("")
-            }
-            if (fraudBannerRoot != null) {
-                mainHandler.post { removeFraudBanner() }
+            // Keep banner steady for 1.8s during transient layout/PIN transitions inside the SAME payment app
+            val inTransitionGrace = (pkg == lastFraudPkg) && (now - lastFraudHitElapsedMs < 1800L)
+            if (!inTransitionGrace) {
+                currentSuspectKey = ""
+                dismissedSuspectKey = ""
+                lastFraudPkg = ""
+                if (FlashlockStateStore.state.value.fraudAlertBanner.isNotEmpty()) {
+                    FlashlockStateStore.setFraudAlertBanner("")
+                }
+                if (fraudBannerRoot != null) {
+                    mainHandler.post { removeFraudBanner() }
+                }
             }
         }
 
@@ -242,6 +273,10 @@ class FlashlockAccessibilityService : AccessibilityService() {
             if (fieldDesc.isNotBlank()) {
                 val cur = txt.take(32)
                 editableLabels.add(if (cur.isNotBlank() && cur != fieldDesc) "$fieldDesc='$cur'" else fieldDesc)
+            }
+            // Include non-password typed/scanned UPI IDs in visibleChunks so fraud detection triggers on UPI input screens too
+            if (!node.isPassword && txt.isNotBlank()) {
+                visibleChunks.add(txt)
             }
         } else if (label.isNotEmpty()) {
             visibleChunks.add(label)
@@ -704,6 +739,28 @@ class FlashlockAccessibilityService : AccessibilityService() {
         val p = pkg.lowercase()
         return p.contains("chrome") || p.contains("browser") || p.contains("firefox") ||
             p.contains("edge") || p.contains("brave") || p.contains("opera")
+    }
+
+    private fun isKeyboardOrSystemUiPackage(pkg: String): Boolean {
+        val p = pkg.lowercase()
+        return p.contains("inputmethod") || p.contains("keyboard") || p.contains("gboard") ||
+            p.contains("swiftkey") || p == "com.android.systemui"
+    }
+
+    private fun isPaymentAppPackage(pkg: String): Boolean {
+        val p = pkg.lowercase()
+        return p == "com.google.android.apps.nbu.paisa.user" || // Google Pay
+            p == "com.phonepe.app" ||                          // PhonePe
+            p == "net.one97.paytm" ||                          // Paytm
+            p == "in.org.npci.upiapp" ||                       // BHIM
+            p == "in.amazon.mshop.android.shopping" ||         // Amazon Pay
+            p == "com.dreamplug.androidapp" ||                 // CRED
+            p == "com.zerogpu.flowpay" ||                      // FlowPay simulation
+            p == "com.whatsapp" || p == "com.whatsapp.w4b" ||  // WhatsApp Pay
+            p == "com.naviapp" || p == "money.super.payments" ||
+            p == "com.mobikwik_new" || p == "com.freecharge.android" ||
+            p == "com.bajajfinservmarkets.app" || p == "com.fampay.in" ||
+            p.contains("bank") || p.contains("upi") || p.contains("paisa") || p.contains("pay")
     }
 
     private fun showNativeFraudOverlayBanner(vpaOrSuspect: String) {
